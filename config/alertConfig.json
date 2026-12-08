@@ -1,0 +1,415 @@
+{
+  "siteName": "Bhua Bicchiya",
+  "settings": {
+    "offlineGraceMinutes": 15,
+    "warningMinutes": 20,
+    "criticalMinutes": 360,
+    "criticalReminderMinutes": 1440,
+    "startupWarmupMinutes": 15,
+    "recoveryStableMinutes": 10,
+    "maxObservationGapMinutes": 12,
+    "analogFrameSkewSeconds": 30,
+    "flapWindowMinutes": 120,
+    "flapTransitions": 3,
+    "faultConsecutive": 3,
+    "faultMinutes": 3,
+    "freezeHours": 4,
+    "digestMinute": 8,
+    "digestWindowEndMinute": 30
+  },
+  "stations": [
+    {
+      "id": "intake",
+      "name": "Intake Well",
+      "section": "intake",
+      "tags": {
+        "INT-PT1": {
+          "label": "Pressure 1 (PT)",
+          "mode": "intermittent_or_standby",
+          "minValid": -0.05,
+          "maxValid": 10,
+          "analog": true
+        },
+        "INT-PT2": {
+          "label": "Pressure 2 (PT)",
+          "mode": "intermittent_or_standby",
+          "minValid": -0.05,
+          "maxValid": 10,
+          "analog": true
+        },
+        "INT-CombinedPT": {
+          "label": "Combined Pressure (P1+P2)",
+          "mode": "intermittent_or_standby",
+          "minValid": -0.05,
+          "maxValid": 10,
+          "analog": true
+        },
+        "INT-LT": {
+          "label": "Intake Level (m)",
+          "mode": "always_active",
+          "minValid": 0,
+          "maxValid": 7,
+          "analog": true
+        },
+        "INT-Flow": {
+          "label": "Intake Flow (m³/hr)",
+          "mode": "intermittent_or_standby",
+          "minValid": 0,
+          "maxValid": 200,
+          "analog": true,
+          "dependsOnTag": {
+            "tagId": "INT-CombinedPT",
+            "above": 1.5,
+            "minValid": 0.01,
+            "enabled": false
+          }
+        },
+        "INT-Totalizer": {
+          "label": "Totalizer",
+          "mode": "always_active",
+          "minValid": 0,
+          "maxValid": 999999,
+          "analog": false
+        },
+        "INT-KW": {
+          "label": "Energy Meter (kW)",
+          "mode": "intentionally_off",
+          "minValid": 0,
+          "maxValid": 100,
+          "analog": true
+        }
+      },
+      "pumps": {
+        "INT-Pump1": {
+          "label": "VT Pump 1",
+          "mode": "intermittent_or_standby",
+          "type": "pt_driven",
+          "pressureTag": "INT-PT1",
+          "runningAbove": 1.5
+        },
+        "INT-Pump2": {
+          "label": "VT Pump 2",
+          "mode": "intermittent_or_standby",
+          "type": "pt_driven",
+          "pressureTag": "INT-PT2",
+          "runningAbove": 1.5
+        }
+      }
+    },
+    {
+      "id": "wtp",
+      "name": "WTP",
+      "section": "wtp",
+      "tags": {
+        "WTP-LT-BW": {
+          "label": "Backwash Level (%)",
+          "mode": "intentionally_off",
+          "minValid": 0,
+          "maxValid": 100,
+          "analog": true
+        },
+        "WTP-LT-CW": {
+          "label": "Clear Water Level (%)",
+          "mode": "always_active",
+          "minValid": 0,
+          "maxValid": 100,
+          "analog": true
+        },
+        "WTP-PT1": {
+          "label": "HT Pump 1 PT",
+          "mode": "intermittent_or_standby",
+          "minValid": -0.05,
+          "maxValid": 10,
+          "analog": true
+        },
+        "WTP-PT2": {
+          "label": "HT Pump 2 PT",
+          "mode": "intermittent_or_standby",
+          "minValid": -0.05,
+          "maxValid": 10,
+          "analog": true
+        },
+        "WTP-CombinedPT1": {
+          "label": "Combined Pressure (P1+P2)",
+          "mode": "intermittent_or_standby",
+          "minValid": -0.05,
+          "maxValid": 10,
+          "analog": true
+        },
+        "WTP-PT3": {
+          "label": "HT Pump 3 PT",
+          "mode": "intentionally_off",
+          "minValid": -0.05,
+          "maxValid": 10,
+          "analog": true
+        },
+        "WTP-PT4": {
+          "label": "HT Pump 4 PT",
+          "mode": "intentionally_off",
+          "minValid": -0.05,
+          "maxValid": 10,
+          "analog": true
+        },
+        "WTP-CombinedPT2": {
+          "label": "Combined Pressure (P3+P4)",
+          "mode": "intentionally_off",
+          "minValid": -0.05,
+          "maxValid": 10,
+          "analog": true
+        },
+        "WTP-Flow-IN": {
+          "label": "Inlet Flow (m³/hr)",
+          "mode": "intermittent_or_standby",
+          "minValid": 0,
+          "maxValid": 200,
+          "analog": true
+        },
+        "WTP-Flow-OUT": {
+          "label": "Outlet Flow (m³/hr)",
+          "mode": "intentionally_off",
+          "minValid": 0,
+          "maxValid": 200,
+          "analog": true,
+          "dependsOnTag": {
+            "tagId": "WTP-CombinedPT1",
+            "above": 1.5,
+            "minValid": 0.01,
+            "enabled": false
+          }
+        },
+        "WTP-Totalizer": {
+          "label": "Totalizer",
+          "mode": "always_active",
+          "minValid": 0,
+          "maxValid": 999999,
+          "analog": false
+        },
+        "WTP-PH-IN": {
+          "label": "Inlet pH",
+          "mode": "intentionally_off",
+          "minValid": 0,
+          "maxValid": 14,
+          "analog": true
+        },
+        "WTP-TA-IN": {
+          "label": "Inlet Turbidity (NTU)",
+          "mode": "intentionally_off",
+          "minValid": 0,
+          "maxValid": 100,
+          "analog": true
+        },
+        "WTP-PH": {
+          "label": "Outlet pH",
+          "mode": "always_active",
+          "minValid": 0,
+          "maxValid": 14,
+          "analog": true
+        },
+        "WTP-CL": {
+          "label": "Outlet Chlorine (mg/L)",
+          "mode": "always_active",
+          "minValid": 0,
+          "maxValid": 5,
+          "analog": true
+        },
+        "WTP-TA": {
+          "label": "Outlet Turbidity (NTU)",
+          "mode": "always_active",
+          "minValid": 0,
+          "maxValid": 100,
+          "analog": true
+        },
+        "WTP-KW": {
+          "label": "Energy Meter (kW)",
+          "mode": "intermittent_or_standby",
+          "minValid": 0,
+          "maxValid": 100,
+          "analog": true
+        }
+      },
+      "pumps": {
+        "WTP-Pump1": {
+          "label": "HT Pump 1",
+          "mode": "intermittent_or_standby",
+          "type": "pt_driven",
+          "pressureTag": "WTP-PT1",
+          "runningAbove": 1.5
+        },
+        "WTP-Pump2": {
+          "label": "HT Pump 2",
+          "mode": "intermittent_or_standby",
+          "type": "pt_driven",
+          "pressureTag": "WTP-PT2",
+          "runningAbove": 1.5
+        },
+        "WTP-Pump3": {
+          "label": "HT Pump 3",
+          "mode": "intentionally_off",
+          "type": "pt_driven",
+          "pressureTag": "WTP-PT3",
+          "runningAbove": 1.5
+        },
+        "WTP-Pump4": {
+          "label": "HT Pump 4",
+          "mode": "intentionally_off",
+          "type": "pt_driven",
+          "pressureTag": "WTP-PT4",
+          "runningAbove": 1.5
+        }
+      }
+    },
+    {
+      "id": "oht1",
+      "name": "OHT-1 (WTP Campus)",
+      "section": "oht",
+      "subsection": "OHT-1",
+      "tags": {
+        "OHT1-PT": {
+          "label": "Pressure (PT)",
+          "mode": "intermittent_or_standby",
+          "minValid": -0.05,
+          "maxValid": 10,
+          "analog": true
+        },
+        "OHT1-LT": {
+          "label": "Level (LT, %)",
+          "mode": "always_active",
+          "minValid": 0,
+          "maxValid": 100,
+          "analog": true
+        },
+        "OHT1-Flow-IN": {
+          "label": "Inlet Flow (m³/hr)",
+          "mode": "intermittent_or_standby",
+          "minValid": 0,
+          "maxValid": 50,
+          "analog": true
+        },
+        "OHT1-Flow-OUT": {
+          "label": "Outlet Flow (m³/hr)",
+          "mode": "intentionally_off",
+          "minValid": 0,
+          "maxValid": 50,
+          "analog": true
+        },
+        "OHT1-FCV": {
+          "label": "Flow Control Valve (%)",
+          "mode": "intentionally_off",
+          "minValid": 0,
+          "maxValid": 100,
+          "analog": true
+        },
+        "OHT1-Totalizer": {
+          "label": "Totalizer",
+          "mode": "always_active",
+          "minValid": 0,
+          "maxValid": 999999,
+          "analog": false
+        }
+      },
+      "pumps": {}
+    },
+    {
+      "id": "oht2",
+      "name": "OHT-2 (Block Colony)",
+      "section": "oht",
+      "subsection": "OHT-2",
+      "tags": {
+        "OHT2-PT": {
+          "label": "Pressure (PT)",
+          "mode": "intermittent_or_standby",
+          "minValid": -0.05,
+          "maxValid": 10,
+          "analog": true
+        },
+        "OHT2-LT": {
+          "label": "Level (LT, %)",
+          "mode": "always_active",
+          "minValid": 0,
+          "maxValid": 100,
+          "analog": true
+        },
+        "OHT2-Flow-IN": {
+          "label": "Inlet Flow (m³/hr)",
+          "mode": "intermittent_or_standby",
+          "minValid": 0,
+          "maxValid": 50,
+          "analog": true
+        },
+        "OHT2-Flow-OUT": {
+          "label": "Outlet Flow (m³/hr)",
+          "mode": "intentionally_off",
+          "minValid": 0,
+          "maxValid": 50,
+          "analog": true
+        },
+        "OHT2-FCV": {
+          "label": "Flow Control Valve (%)",
+          "mode": "intentionally_off",
+          "minValid": 0,
+          "maxValid": 100,
+          "analog": true
+        },
+        "OHT2-Totalizer": {
+          "label": "Totalizer",
+          "mode": "always_active",
+          "minValid": 0,
+          "maxValid": 999999,
+          "analog": false
+        }
+      },
+      "pumps": {}
+    },
+    {
+      "id": "oht3",
+      "name": "OHT-3 (Bapa School)",
+      "section": "oht",
+      "subsection": "OHT-3",
+      "tags": {
+        "OHT3-PT": {
+          "label": "Pressure (PT)",
+          "mode": "intermittent_or_standby",
+          "minValid": -0.05,
+          "maxValid": 10,
+          "analog": true
+        },
+        "OHT3-LT": {
+          "label": "Level (LT, %)",
+          "mode": "always_active",
+          "minValid": 0,
+          "maxValid": 100,
+          "analog": true
+        },
+        "OHT3-Flow-IN": {
+          "label": "Inlet Flow (m³/hr)",
+          "mode": "intermittent_or_standby",
+          "minValid": 0,
+          "maxValid": 50,
+          "analog": true
+        },
+        "OHT3-Flow-OUT": {
+          "label": "Outlet Flow (m³/hr)",
+          "mode": "intentionally_off",
+          "minValid": 0,
+          "maxValid": 50,
+          "analog": true
+        },
+        "OHT3-FCV": {
+          "label": "Flow Control Valve (%)",
+          "mode": "intentionally_off",
+          "minValid": 0,
+          "maxValid": 100,
+          "analog": true
+        },
+        "OHT3-Totalizer": {
+          "label": "Totalizer",
+          "mode": "always_active",
+          "minValid": 0,
+          "maxValid": 999999,
+          "analog": false
+        }
+      },
+      "pumps": {}
+    }
+  ]
+}

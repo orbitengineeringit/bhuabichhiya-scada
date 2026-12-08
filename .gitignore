@@ -3,6 +3,8 @@
 .env.local
 .env.production.local
 .env.*.local
+supabase/.temp/
+supabase/.branches/
 
 # Logs
 logs
