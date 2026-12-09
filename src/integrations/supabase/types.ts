@@ -25,6 +25,7 @@ export type Database = {
           label: string | null
           message: string | null
           section: string | null
+          source: string
           tag_config_id: string | null
           tag_id: string
           unit: string | null
@@ -40,6 +41,7 @@ export type Database = {
           label?: string | null
           message?: string | null
           section?: string | null
+          source?: string
           tag_config_id?: string | null
           tag_id: string
           unit?: string | null
@@ -55,6 +57,7 @@ export type Database = {
           label?: string | null
           message?: string | null
           section?: string | null
+          source?: string
           tag_config_id?: string | null
           tag_id?: string
           unit?: string | null
@@ -144,6 +147,8 @@ export type Database = {
           hourly_consumption: number | null
           id: string
           section: string
+          totalizer_end: number | null
+          totalizer_start: number | null
           updated_at: string
         }
         Insert: {
@@ -154,6 +159,8 @@ export type Database = {
           hourly_consumption?: number | null
           id?: string
           section: string
+          totalizer_end?: number | null
+          totalizer_start?: number | null
           updated_at?: string
         }
         Update: {
@@ -164,6 +171,8 @@ export type Database = {
           hourly_consumption?: number | null
           id?: string
           section?: string
+          totalizer_end?: number | null
+          totalizer_start?: number | null
           updated_at?: string
         }
         Relationships: []
@@ -305,6 +314,7 @@ export type Database = {
           min_value: number | null
           sample_count: number | null
           section: string
+          tag_config_id: string | null
           tag_id: string
         }
         Insert: {
@@ -317,6 +327,7 @@ export type Database = {
           min_value?: number | null
           sample_count?: number | null
           section: string
+          tag_config_id?: string | null
           tag_id: string
         }
         Update: {
@@ -329,9 +340,18 @@ export type Database = {
           min_value?: number | null
           sample_count?: number | null
           section?: string
+          tag_config_id?: string | null
           tag_id?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "historian_aggregates_tag_config_id_fkey"
+            columns: ["tag_config_id"]
+            isOneToOne: false
+            referencedRelation: "tag_config"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       historian_logs: {
         Row: {

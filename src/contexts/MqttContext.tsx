@@ -17,12 +17,117 @@ export interface MqttConfig {
 
 export interface MqttMessage {
   topic: string;
-  payload: Record<string, string | number>;
+  payload: Record<string, string | number | null>;
   timestamp: Date;
   section: 'oht' | 'intake' | 'wtp' | 'unknown';
   subsection?: string;
   rawPayload?: string;
 }
+
+/**
+ * Pure parser for incoming MQTT JSON payloads across all supported RTU/broker formats:
+ * - `{ TAG, VALUE }` single-tag packets
+ * - `{ equipment_data: ... }` cellular OHT packets
+ * - `{ params: { r_data: [{ name, value, err }] } }` new WTP RTU packets
+ * - Flat `{ key: value }` / `{ key: { value } }` objects
+ * - Top-level `[{ name, value }]` arrays
+ */
+export const parseMqttPayload = (payload: string): Record<string, string | number | null>[] => {
+  const results: Record<string, string | number | null>[] = [];
+  try {
+    const parsed = JSON.parse(payload);
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      // Handle {TAG: "NAME", VALUE: x} shape (Bhua Bicchiya broker format)
+      const keys = Object.keys(record);
+      const hasTag = keys.some(k => k.toUpperCase() === 'TAG');
+      const hasVal = keys.some(k => k.toUpperCase() === 'VALUE');
+      if (hasTag && hasVal && keys.length <= 3) {
+        const tagKey = keys.find(k => k.toUpperCase() === 'TAG')!;
+        const valKey = keys.find(k => k.toUpperCase() === 'VALUE')!;
+        const tagName = String(record[tagKey]);
+        const val = record[valKey];
+        const unwrapped =
+          typeof val === 'object' && val !== null && 'value' in val
+            ? (val as { value: string | number | null }).value
+            : (val as string | number | null);
+        results.push({ [tagName]: unwrapped });
+        return results;
+      }
+
+      // Handle nested equipment_data (Bhua Bicchiya OHT RTU cellular packet format)
+      let equipmentData = record.equipment_data;
+      if (typeof equipmentData === 'string') {
+        try { equipmentData = JSON.parse(equipmentData); } catch {}
+      }
+      if (typeof equipmentData === 'object' && equipmentData !== null) {
+        Object.entries(equipmentData as Record<string, unknown>).forEach(([k, v]) => {
+          const raw = typeof v === 'object' && v !== null && 'value' in v ? (v as { value: unknown }).value : v;
+          const num = typeof raw === 'string' ? parseFloat(raw) : raw;
+          const finalVal = typeof num === 'number' && !isNaN(num) ? num : (raw as string | number | null);
+          // Push original key (e.g. LT, PT, FLOW_TOTALIZER, FLOW)
+          results.push({ [k]: finalVal });
+          // Also push normalized alias keys for complete SCADA compatibility
+          const upper = k.toUpperCase();
+          if (upper === 'LT') results.push({ LEVEL: finalVal });
+          if (upper === 'PT') results.push({ PT_01: finalVal });
+          if (upper === 'FLOW_TOTALIZER') results.push({ TOTALIZER: finalVal });
+          if (upper === 'FLOW') results.push({ FLOW_IN: finalVal });
+        });
+      }
+
+      // Handle nested params.r_data array (new WTP RTU JSON packet format)
+      let handledParamsRData = false;
+      const paramsObj = record.params;
+      if (
+        typeof paramsObj === 'object' &&
+        paramsObj !== null &&
+        Array.isArray((paramsObj as { r_data?: unknown }).r_data)
+      ) {
+        handledParamsRData = true;
+        const rData = (paramsObj as { r_data: unknown[] }).r_data;
+        for (const item of rData) {
+          if (typeof item !== 'object' || item === null) continue;
+          const entry = item as { name?: unknown; value?: unknown; err?: unknown };
+          if (typeof entry.name !== 'string' || !entry.name.trim()) continue;
+          const errStr = entry.err !== undefined && entry.err !== null ? String(entry.err).trim() : '';
+          if (errStr !== '' && errStr !== '0') {
+            results.push({ [entry.name]: null });
+          } else if (entry.value !== undefined) {
+            results.push({ [entry.name]: entry.value as string | number | null });
+          }
+        }
+      }
+
+      Object.entries(record).forEach(([key, value]) => {
+        if (key === 'equipment_data') return; // already extracted
+        if (key === 'params' && handledParamsRData) return; // already extracted from params.r_data
+        if (typeof value === 'object' && value !== null && 'value' in value) {
+          results.push({ [key]: (value as { value: string | number | null }).value });
+        } else {
+          results.push({ [key]: value as string | number | null });
+        }
+      });
+    } else if (Array.isArray(parsed)) {
+      parsed.forEach(item => {
+        if (item && typeof item === 'object' && 'name' in item && item.value !== undefined) {
+          results.push({ [String(item.name)]: item.value as string | number | null });
+        } else if (item && typeof item === 'object') {
+          results.push(item as Record<string, string | number | null>);
+        }
+      });
+    }
+  } catch {
+    const jsonRegex = /\{[^}]+\}/g;
+    const matches = payload.match(jsonRegex);
+    if (matches) {
+      matches.forEach(match => {
+        try { results.push(JSON.parse(match)); } catch { }
+      });
+    }
+  }
+  return results;
+};
 
 interface MqttContextType {
   config: MqttConfig;
@@ -69,7 +174,12 @@ export const MqttProvider: React.FC<{ children: ReactNode; onMessage?: (message:
   useEffect(() => {
     const loadConfig = async () => {
       try {
-        const { data } = await supabase.from('mqtt_config').select('*').limit(1).maybeSingle();
+        const { data } = await supabase
+          .from('mqtt_config')
+          .select('*')
+          .order('last_connected_at', { ascending: false, nullsFirst: false })
+          .limit(1)
+          .maybeSingle();
         if (data) {
           let brokerUrl = data.broker_url;
           const isSecure = typeof window !== 'undefined' && window.location.protocol === 'https:';
@@ -120,69 +230,8 @@ export const MqttProvider: React.FC<{ children: ReactNode; onMessage?: (message:
     return () => clearInterval(interval);
   }, []);
 
-  const parsePayload = useCallback((payload: string): Record<string, string | number>[] => {
-    const results: Record<string, string | number>[] = [];
-    try {
-      const parsed = JSON.parse(payload);
-      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-        // Handle {TAG: "NAME", VALUE: x} shape (Bhua Bicchiya broker format)
-        const keys = Object.keys(parsed);
-        const hasTag = keys.some(k => k.toUpperCase() === 'TAG');
-        const hasVal = keys.some(k => k.toUpperCase() === 'VALUE');
-        if (hasTag && hasVal && keys.length <= 3) {
-          const tagKey = keys.find(k => k.toUpperCase() === 'TAG')!;
-          const valKey = keys.find(k => k.toUpperCase() === 'VALUE')!;
-          const tagName = String(parsed[tagKey]);
-          const val = parsed[valKey];
-          results.push({ [tagName]: typeof val === 'object' && val !== null && 'value' in val ? (val as any).value : val });
-          return results;
-        }
-
-        // Handle nested equipment_data (Bhua Bicchiya OHT RTU cellular packet format)
-        let equipmentData = (parsed as any).equipment_data;
-        if (typeof equipmentData === 'string') {
-          try { equipmentData = JSON.parse(equipmentData); } catch {}
-        }
-        if (typeof equipmentData === 'object' && equipmentData !== null) {
-          Object.entries(equipmentData).forEach(([k, v]) => {
-            const raw = typeof v === 'object' && v !== null && 'value' in v ? (v as any).value : v;
-            const num = typeof raw === 'string' ? parseFloat(raw) : raw;
-            const finalVal = typeof num === 'number' && !isNaN(num) ? num : (raw as any);
-            // Push original key (e.g. LT, PT, FLOW_TOTALIZER, FLOW)
-            results.push({ [k]: finalVal });
-            // Also push normalized alias keys for complete SCADA compatibility
-            const upper = k.toUpperCase();
-            if (upper === 'LT') results.push({ LEVEL: finalVal });
-            if (upper === 'PT') results.push({ PT_01: finalVal });
-            if (upper === 'FLOW_TOTALIZER') results.push({ TOTALIZER: finalVal });
-            if (upper === 'FLOW') results.push({ FLOW_IN: finalVal });
-          });
-        }
-
-        Object.entries(parsed).forEach(([key, value]) => {
-          if (key === 'equipment_data') return; // already extracted
-          if (typeof value === 'object' && value !== null && 'value' in value) {
-            results.push({ [key]: (value as { value: number | string }).value });
-          } else {
-            results.push({ [key]: value as string | number });
-          }
-        });
-      } else if (Array.isArray(parsed)) {
-        parsed.forEach(item => {
-          if (item.name && item.value !== undefined) results.push({ [item.name]: item.value });
-          else results.push(item);
-        });
-      }
-    } catch {
-      const jsonRegex = /\{[^}]+\}/g;
-      const matches = payload.match(jsonRegex);
-      if (matches) {
-        matches.forEach(match => {
-          try { results.push(JSON.parse(match)); } catch { }
-        });
-      }
-    }
-    return results;
+  const parsePayload = useCallback((payload: string): Record<string, string | number | null>[] => {
+    return parseMqttPayload(payload);
   }, []);
 
   const determineSectionFromTopic = useCallback((topic: string): { section: 'oht' | 'intake' | 'wtp' | 'unknown'; subsection?: string } => {
@@ -257,7 +306,7 @@ export const MqttProvider: React.FC<{ children: ReactNode; onMessage?: (message:
         const payloadStr = payload.toString();
         const parsedData = parsePayload(payloadStr);
         const { section, subsection } = determineSectionFromTopic(topic);
-        const combinedPayload: Record<string, string | number> = {};
+        const combinedPayload: Record<string, string | number | null> = {};
         parsedData.forEach(data => Object.assign(combinedPayload, data));
         const message: MqttMessage = { topic, payload: combinedPayload, timestamp: new Date(), section, subsection, rawPayload: payloadStr };
         setLastMessage(message);
