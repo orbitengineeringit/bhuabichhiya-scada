@@ -83,7 +83,7 @@ interface HistorianLog {
   id: string;
   tag_id: string;
   section: string;
-  value: number;
+  value: number | null;
   timestamp: string;
   tag_config: {
     label: string;
@@ -253,9 +253,37 @@ const SENSOR_META_BY_TAG = new Map(
 interface HistoryFilterQuery {
   gte(col: string, val: string): HistoryFilterQuery;
   lte(col: string, val: string): HistoryFilterQuery;
+  lt(col: string, val: string): HistoryFilterQuery;
   in(col: string, vals: ('intake' | 'oht' | 'wtp')[]): HistoryFilterQuery;
   or(filters: string): HistoryFilterQuery;
 }
+
+const resolveTagMeta = (tagId: string, tagConfig: { label: string; unit: string } | null) => {
+  const fallback = SENSOR_META_BY_TAG.get(tagId);
+  if (!tagConfig) return fallback ?? null;
+  return {
+    label: tagConfig.label || fallback?.label || tagId,
+    unit: tagConfig.unit || fallback?.unit || '',
+  };
+};
+
+const mapRawLogRow = (row: HistorianLog): HistorianLog => ({
+  ...row,
+  value: row.value !== null && row.value !== undefined ? Number(row.value) : null,
+  tag_config: resolveTagMeta(row.tag_id, row.tag_config),
+});
+
+const mapAggregateRow = (row: { id: string; tag_id: string; section: string; avg_value: number | null; bucket_start: string }): HistorianLog => ({
+  id: row.id,
+  tag_id: row.tag_id,
+  section: row.section,
+  value: row.avg_value !== null && row.avg_value !== undefined ? Number(row.avg_value) : null,
+  timestamp: row.bucket_start,
+  tag_config: SENSOR_META_BY_TAG.get(row.tag_id) ?? null,
+});
+
+const isFaultValue = (val: number | null | undefined): boolean =>
+  val === null || val === undefined || !Number.isFinite(Number(val));
 
 const HistoryPage: React.FC = () => {
   const today = new Date();
@@ -267,7 +295,7 @@ const HistoryPage: React.FC = () => {
   });
   const [logs, setLogs] = useState<HistorianLog[]>([]);
   const [totalCount, setTotalCount] = useState(0);
-  const [dataSource, setDataSource] = useState<'raw' | 'archived' | null>(null);
+  const [dataSource, setDataSource] = useState<'raw' | 'archived' | 'mixed' | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [isLoading, setIsLoading] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
@@ -290,54 +318,39 @@ const HistoryPage: React.FC = () => {
   const pageSize = pageSizeOverride ?? PAGE_SIZES[globalFilters.density];
   const totalPages = Math.ceil(totalCount / pageSize);
 
-  const getSectionFilters = useCallback((): ('intake' | 'oht' | 'wtp')[] => {
-    if (globalFilters.assets.includes('all')) return [];
-    const sections = new Set<'intake' | 'oht' | 'wtp'>();
-    globalFilters.assets.forEach(a => {
-      if (a === 'intake') sections.add('intake');
-      else if (a === 'wtp') sections.add('wtp');
-      else if (a.startsWith('oht')) sections.add('oht');
-    });
-    return [...sections];
-  }, [globalFilters.assets]);
-
-  // Get specific OHT tag_id prefixes for filtering (e.g., 'OHT1-', 'OHT2-')
-  const getOhtTagPrefixes = useCallback((): string[] => {
-    if (globalFilters.assets.includes('all')) return [];
-    return globalFilters.assets
-      .filter(a => a.startsWith('oht-'))
-      .map(a => {
-        const num = a.split('-')[1];
-        return `OHT${num}-`;
-      });
-  }, [globalFilters.assets]);
-
   const applyHistoryFilters = useCallback(<T,>(
     q: T,
     tsCol: 'timestamp' | 'bucket_start',
     startTime: string,
-    endTime: string
+    endTime: string,
+    upperExclusive?: string | null
   ): T => {
-    const sectionFilters = getSectionFilters();
-    const ohtPrefixes = getOhtTagPrefixes();
-    let query = (q as unknown as HistoryFilterQuery).gte(tsCol, startTime).lte(tsCol, endTime);
-    if (sectionFilters.length > 0) query = query.in('section', sectionFilters);
-    if (ohtPrefixes.length > 0 && sectionFilters.includes('oht') && !globalFilters.assets.includes('intake') && !globalFilters.assets.includes('wtp')) {
-      query = query.or(ohtPrefixes.map(p => `tag_id.like.${p}%`).join(','));
+    let query = (q as unknown as HistoryFilterQuery).gte(tsCol, startTime);
+    query = upperExclusive ? query.lt(tsCol, upperExclusive) : query.lte(tsCol, endTime);
+    if (!globalFilters.assets.includes('all')) {
+      const orClauses: string[] = [];
+      if (globalFilters.assets.includes('intake')) {
+        orClauses.push('section.eq.intake');
+      }
+      if (globalFilters.assets.includes('wtp')) {
+        orClauses.push('section.eq.wtp');
+      }
+      for (const asset of globalFilters.assets) {
+        if (asset.startsWith('oht-')) {
+          const num = asset.split('-')[1];
+          if (num) {
+            orClauses.push(`and(section.eq.oht,tag_id.like.OHT${num}-%)`);
+          }
+        }
+      }
+      if (orClauses.length > 0) {
+        query = query.or(orClauses.join(','));
+      }
     }
     return query as unknown as T;
-  }, [getSectionFilters, getOhtTagPrefixes, globalFilters.assets]);
+  }, [globalFilters.assets]);
 
-  const mapAggregateRow = (row: { id: string; tag_id: string; section: string; avg_value: number | null; bucket_start: string }): HistorianLog => ({
-    id: row.id,
-    tag_id: row.tag_id,
-    section: row.section,
-    value: Number(row.avg_value ?? 0),
-    timestamp: row.bucket_start,
-    tag_config: SENSOR_META_BY_TAG.get(row.tag_id) ?? null,
-  });
-
-  const fetchLogs = useCallback(async (page: number = 1) => {
+  const fetchLogs = useCallback(async (page: number = 1, pageSizeArg?: number) => {
     if (!globalFilters.startDate || !globalFilters.endDate) {
       toast({ title: 'Select Date Range', description: 'Please select both start and end dates.', variant: 'destructive' });
       return;
@@ -346,56 +359,89 @@ const HistoryPage: React.FC = () => {
     if (abortControllerRef.current) abortControllerRef.current.abort();
     abortControllerRef.current = new AbortController();
 
+    const effectivePageSize = pageSizeArg ?? pageSize;
+
     setIsLoading(true);
     try {
       const startTime = startOfDay(globalFilters.startDate).toISOString();
       const endTime = endOfDay(globalFilters.endDate).toISOString();
-      const offset = (page - 1) * pageSize;
+      const offset = (page - 1) * effectivePageSize;
 
-      const countQuery = applyHistoryFilters(
-        supabase.from('historian_logs').select('*', { count: 'exact', head: true }),
-        'timestamp', startTime, endTime
-      );
-      const dataQuery = applyHistoryFilters(
-        supabase.from('historian_logs')
-          .select(`id, tag_id, section, value, timestamp, tag_config:tag_config_id (label, unit)`)
-          .order('timestamp', { ascending: false })
-          .order('section', { ascending: true })
-          .order('tag_id', { ascending: true })
-          .range(offset, offset + pageSize - 1),
-        'timestamp', startTime, endTime
-      );
+      const [rawCountRes, oldestRawRes] = await Promise.all([
+        applyHistoryFilters(
+          supabase.from('historian_logs').select('*', { count: 'exact', head: true }),
+          'timestamp', startTime, endTime
+        ),
+        applyHistoryFilters(
+          supabase.from('historian_logs')
+            .select('timestamp')
+            .order('timestamp', { ascending: true })
+            .order('id', { ascending: true })
+            .limit(1)
+            .maybeSingle(),
+          'timestamp', startTime, endTime
+        ),
+      ]);
+      if (rawCountRes.error) throw rawCountRes.error;
+      if (oldestRawRes.error) throw oldestRawRes.error;
 
-      const [countResult, dataResult] = await Promise.all([countQuery, dataQuery]);
-      if (countResult.error) throw countResult.error;
-      if (dataResult.error) throw dataResult.error;
+      const rawCount = rawCountRes.count || 0;
+      const oldestRawTs = (oldestRawRes.data as { timestamp: string } | null)?.timestamp ?? null;
+      const aggUpperBound = rawCount === 0
+        ? null
+        : (oldestRawTs && new Date(startTime).getTime() < new Date(oldestRawTs).getTime() ? oldestRawTs : undefined);
 
-      let countVal = countResult.count || 0;
-      let rows = (dataResult.data || []) as unknown as HistorianLog[];
-      let sourceUsed: 'raw' | 'archived' = 'raw';
-
-      // Fallback to hourly aggregates when raw logs are empty (e.g. pruned by 7-day retention)
-      if (countVal === 0) {
-        const aggCountQ = applyHistoryFilters(
+      let aggCount = 0;
+      if (aggUpperBound !== undefined) {
+        const aggCountRes = await applyHistoryFilters(
           supabase.from('historian_aggregates').select('*', { count: 'exact', head: true }),
-          'bucket_start', startTime, endTime
+          'bucket_start', startTime, endTime, aggUpperBound
         );
-        const aggDataQ = applyHistoryFilters(
-          supabase.from('historian_aggregates')
-            .select('id, tag_id, section, avg_value, bucket_start')
-            .order('bucket_start', { ascending: false })
+        if (aggCountRes.error) throw aggCountRes.error;
+        aggCount = aggCountRes.count || 0;
+      }
+
+      const countVal = rawCount + aggCount;
+      const rows: HistorianLog[] = [];
+
+      if (offset < rawCount) {
+        const rawTo = Math.min(offset + effectivePageSize - 1, rawCount - 1);
+        const dataResult = await applyHistoryFilters(
+          supabase.from('historian_logs')
+            .select(`id, tag_id, section, value, timestamp, tag_config:tag_config_id (label, unit)`)
+            .order('timestamp', { ascending: false })
             .order('section', { ascending: true })
             .order('tag_id', { ascending: true })
-            .range(offset, offset + pageSize - 1),
-          'bucket_start', startTime, endTime
+            .order('id', { ascending: true })
+            .range(offset, rawTo),
+          'timestamp', startTime, endTime
         );
-        const [aggCountRes, aggDataRes] = await Promise.all([aggCountQ, aggDataQ]);
-        if (aggCountRes.error) throw aggCountRes.error;
-        if (aggDataRes.error) throw aggDataRes.error;
-        countVal = aggCountRes.count || 0;
-        rows = (aggDataRes.data || []).map(mapAggregateRow);
-        if (countVal > 0) sourceUsed = 'archived';
+        if (dataResult.error) throw dataResult.error;
+        rows.push(...((dataResult.data || []) as unknown as HistorianLog[]).map(mapRawLogRow));
       }
+
+      const remainingNeeded = effectivePageSize - rows.length;
+      if (remainingNeeded > 0 && aggCount > 0 && aggUpperBound !== undefined) {
+        const aggOffset = Math.max(0, offset - rawCount);
+        if (aggOffset < aggCount) {
+          const aggTo = Math.min(aggOffset + remainingNeeded - 1, aggCount - 1);
+          const aggDataRes = await applyHistoryFilters(
+            supabase.from('historian_aggregates')
+              .select('id, tag_id, section, avg_value, bucket_start')
+              .order('bucket_start', { ascending: false })
+              .order('section', { ascending: true })
+              .order('tag_id', { ascending: true })
+              .order('id', { ascending: true })
+              .range(aggOffset, aggTo),
+            'bucket_start', startTime, endTime, aggUpperBound
+          );
+          if (aggDataRes.error) throw aggDataRes.error;
+          rows.push(...(aggDataRes.data || []).map(mapAggregateRow));
+        }
+      }
+
+      const sourceUsed: 'raw' | 'archived' | 'mixed' =
+        rawCount > 0 && aggCount > 0 ? 'mixed' : aggCount > 0 ? 'archived' : 'raw';
 
       setTotalCount(countVal);
       setLogs(rows);
@@ -404,13 +450,15 @@ const HistoryPage: React.FC = () => {
       if (page === 1) {
         toast({
           title: 'Data Loaded',
-          description: sourceUsed === 'archived'
-            ? `Found ${countVal.toLocaleString()} archived hourly records.`
-            : `Found ${countVal.toLocaleString()} total records.`,
+          description: sourceUsed === 'mixed'
+            ? `Found ${countVal.toLocaleString()} records (${rawCount.toLocaleString()} raw + ${aggCount.toLocaleString()} archived hourly).`
+            : sourceUsed === 'archived'
+              ? `Found ${countVal.toLocaleString()} archived hourly records.`
+              : `Found ${countVal.toLocaleString()} total records.`,
         });
       }
-    } catch (error: any) {
-      if (error?.name === 'AbortError') return;
+    } catch (error: unknown) {
+      if (error instanceof Error && error.name === 'AbortError') return;
       logError('History.fetchLogs', error);
       toast({ title: 'Error', description: 'Failed to fetch historical data.', variant: 'destructive' });
     } finally {
@@ -438,24 +486,42 @@ const HistoryPage: React.FC = () => {
       const startTime = startOfDay(globalFilters.startDate).toISOString();
       const endTime = endOfDay(globalFilters.endDate).toISOString();
 
-      // Phase 1: count + estimate (raw logs first, then hourly aggregates fallback)
-      const { count: rawTotal, error: countErr } = await applyHistoryFilters(
-        supabase.from('historian_logs').select('*', { count: 'exact', head: true }),
-        'timestamp', startTime, endTime
-      );
-      if (countErr) throw countErr;
+      // Phase 1: count + estimate (merge raw logs with older hourly aggregates when range spans beyond oldest raw log)
+      const [rawCountRes, oldestRawRes] = await Promise.all([
+        applyHistoryFilters(
+          supabase.from('historian_logs').select('*', { count: 'exact', head: true }),
+          'timestamp', startTime, endTime
+        ),
+        applyHistoryFilters(
+          supabase.from('historian_logs')
+            .select('timestamp')
+            .order('timestamp', { ascending: true })
+            .order('id', { ascending: true })
+            .limit(1)
+            .maybeSingle(),
+          'timestamp', startTime, endTime
+        ),
+      ]);
+      if (rawCountRes.error) throw rawCountRes.error;
+      if (oldestRawRes.error) throw oldestRawRes.error;
 
-      let totalCountVal = rawTotal || 0;
-      let useAggregates = false;
-      if (totalCountVal === 0) {
-        const { count: aggTotal, error: aggErr } = await applyHistoryFilters(
+      const rawTotal = rawCountRes.count || 0;
+      const oldestRawTs = (oldestRawRes.data as { timestamp: string } | null)?.timestamp ?? null;
+      const aggUpperBound = rawTotal === 0
+        ? null
+        : (oldestRawTs && new Date(startTime).getTime() < new Date(oldestRawTs).getTime() ? oldestRawTs : undefined);
+
+      let aggTotal = 0;
+      if (aggUpperBound !== undefined) {
+        const { count: aggCount, error: aggErr } = await applyHistoryFilters(
           supabase.from('historian_aggregates').select('*', { count: 'exact', head: true }),
-          'bucket_start', startTime, endTime
+          'bucket_start', startTime, endTime, aggUpperBound
         );
         if (aggErr) throw aggErr;
-        totalCountVal = aggTotal || 0;
-        useAggregates = totalCountVal > 0;
+        aggTotal = aggCount || 0;
       }
+
+      const totalCountVal = rawTotal + aggTotal;
 
       const estSec = Math.max(2, Math.ceil(totalCountVal / 3500));
       setExportProgress(p => ({ ...p, phase: 'fetching', total: totalCountVal, estSec }));
@@ -466,31 +532,42 @@ const HistoryPage: React.FC = () => {
         return;
       }
 
-      // Phase 2: parallel paginated fetch
+      // Phase 2: parallel paginated fetch across raw logs and older hourly aggregates
       const PAGE = 1000;
-      const totalExportPages = Math.ceil(totalCountVal / PAGE);
+      const rawPages = Math.ceil(rawTotal / PAGE);
+      const aggPages = Math.ceil(aggTotal / PAGE);
+      const tasks: { kind: 'raw' | 'agg'; from: number; to: number; destOffset: number }[] = [];
+      for (let i = 0; i < rawPages; i++) {
+        const from = i * PAGE;
+        tasks.push({ kind: 'raw', from, to: from + PAGE - 1, destOffset: from });
+      }
+      for (let i = 0; i < aggPages; i++) {
+        const from = i * PAGE;
+        tasks.push({ kind: 'agg', from, to: from + PAGE - 1, destOffset: rawTotal + from });
+      }
+
       const CONCURRENCY = 6;
       const allData: HistorianLog[] = new Array(totalCountVal);
       let fetchedSoFar = 0;
-      let nextPage = 0;
+      let nextTask = 0;
 
       const worker = async () => {
         while (true) {
-          const pageIdx = nextPage++;
-          if (pageIdx >= totalExportPages) return;
-          const from = pageIdx * PAGE;
-          const to = from + PAGE - 1;
-          if (useAggregates) {
+          const taskIdx = nextTask++;
+          if (taskIdx >= tasks.length) return;
+          const task = tasks[taskIdx];
+          if (task.kind === 'agg') {
             const { data, error } = await applyHistoryFilters(
               supabase.from('historian_aggregates')
                 .select('id, tag_id, section, avg_value, bucket_start')
                 .order('bucket_start', { ascending: false })
-                .range(from, to),
-              'bucket_start', startTime, endTime
+                .order('id', { ascending: true })
+                .range(task.from, task.to),
+              'bucket_start', startTime, endTime, aggUpperBound
             );
             if (error) throw error;
             if (data) {
-              for (let i = 0; i < data.length; i++) allData[from + i] = mapAggregateRow(data[i]);
+              for (let i = 0; i < data.length; i++) allData[task.destOffset + i] = mapAggregateRow(data[i]);
               fetchedSoFar += data.length;
               setExportProgress(p => ({ ...p, fetched: fetchedSoFar }));
             }
@@ -499,12 +576,13 @@ const HistoryPage: React.FC = () => {
               supabase.from('historian_logs')
                 .select(`id, tag_id, section, value, timestamp, tag_config:tag_config_id (label, unit)`)
                 .order('timestamp', { ascending: false })
-                .range(from, to),
+                .order('id', { ascending: true })
+                .range(task.from, task.to),
               'timestamp', startTime, endTime
             );
             if (error) throw error;
             if (data) {
-              for (let i = 0; i < data.length; i++) allData[from + i] = data[i] as unknown as HistorianLog;
+              for (let i = 0; i < data.length; i++) allData[task.destOffset + i] = mapRawLogRow(data[i] as unknown as HistorianLog);
               fetchedSoFar += data.length;
               setExportProgress(p => ({ ...p, fetched: fetchedSoFar }));
             }
@@ -650,7 +728,11 @@ const HistoryPage: React.FC = () => {
         else if (normalized.includes('chlorine')) sensorType = 'Chlorine';
         else if (normalized.includes('kw') || normalized.includes('energy')) sensorType = 'Energy';
 
-        const valueOut = isPump ? (Number(log.value) >= 1 ? 'ON' : 'OFF') : Number(Number(log.value).toFixed(2));
+        const valueOut = isFaultValue(log.value)
+          ? 'FAULT'
+          : isPump
+            ? (Number(log.value) >= 1 ? 'ON' : 'OFF')
+            : Number(Number(log.value).toFixed(2));
 
         const row = ws.addRow({
           ts: format(new Date(log.timestamp), 'yyyy-MM-dd HH:mm:ss'),
@@ -720,7 +802,7 @@ const HistoryPage: React.FC = () => {
     if (totalPages <= 1) return null;
     const maxVisible = 5;
     let startPage = Math.max(1, currentPage - Math.floor(maxVisible / 2));
-    let endPage = Math.min(totalPages, startPage + maxVisible - 1);
+    const endPage = Math.min(totalPages, startPage + maxVisible - 1);
     if (endPage - startPage + 1 < maxVisible) startPage = Math.max(1, endPage - maxVisible + 1);
     const pages = [];
     for (let i = startPage; i <= endPage; i++) pages.push(i);
@@ -812,9 +894,9 @@ const HistoryPage: React.FC = () => {
                   {totalCount.toLocaleString()} total
                 </span>
               )}
-              {dataSource === 'archived' && (
+              {(dataSource === 'archived' || dataSource === 'mixed') && (
                 <span className="text-[10px] sm:text-xs font-semibold px-2 sm:px-2.5 py-0.5 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
-                  Hourly Archive
+                  {dataSource === 'mixed' ? 'Raw + Hourly Archive' : 'Hourly Archive'}
                 </span>
               )}
             </CardTitle>
@@ -978,7 +1060,11 @@ const HistoryPage: React.FC = () => {
                                 </div>
                               </TableCell>
                               <TableCell className="text-right pr-6 py-4">
-                                {isPump ? (
+                                {isFaultValue(log.value) ? (
+                                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold bg-destructive/15 text-destructive border border-destructive/30">
+                                    FAULT
+                                  </span>
+                                ) : isPump ? (
                                   Number(log.value) >= 1 ? (
                                     <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-extrabold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 shadow-[0_0_12px_rgba(16,185,129,0.25)] relative animate-pulse">
                                       <span className="h-2 w-2 rounded-full bg-emerald-500" />
@@ -1033,7 +1119,7 @@ const HistoryPage: React.FC = () => {
                         <span className="text-xs text-muted-foreground">Rows:</span>
                         <Select
                           value={String(pageSize)}
-                          onValueChange={(v) => { setPageSizeOverride(Number(v)); setCurrentPage(1); fetchLogs(1); }}
+                          onValueChange={(v) => { const newSize = Number(v); setPageSizeOverride(newSize); setCurrentPage(1); fetchLogs(1, newSize); }}
                         >
                           <SelectTrigger className="h-8 w-[80px] text-xs">
                             <SelectValue />

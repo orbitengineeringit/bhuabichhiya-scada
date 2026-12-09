@@ -1,119 +1,110 @@
-import React, { memo, useMemo } from 'react';
+import React, { memo, useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useScada } from '@/contexts/ScadaContext';
-import { ShieldCheck, Wifi, WifiOff, Activity, Zap, Gauge, BarChart3 } from 'lucide-react';
+import { getTagConnection } from '@/hooks/useTagConnection';
+import { ShieldCheck, Wifi, Activity, Zap, Gauge, BarChart3 } from 'lucide-react';
 
 interface SystemHealthCardProps {
   section: 'intake' | 'wtp';
 }
 
 /**
- * System Health Card — Uses actual tag connection status (status field + lastDataTime)
- * to determine which sensors are genuinely online vs offline.
+ * System Health Card — Uses getTagConnection(t) !== 'no-data' with a 1s tick
+ * and excludes notInstalled tags to determine which sensors are genuinely online vs offline.
  */
 
 const SystemHealthCard: React.FC<SystemHealthCardProps> = memo(({ section }) => {
   const { intakeTags, wtpTags } = useScada();
+  const [tick, setTick] = useState(0);
+
+  useEffect(() => {
+    const id = setInterval(() => setTick(t => (t + 1) % 1_000_000), 1000);
+    return () => clearInterval(id);
+  }, []);
 
   const tags = section === 'intake' ? intakeTags : wtpTags;
+  const installedTags = useMemo(() => tags.filter(t => !t.notInstalled), [tags]);
 
-  const stats = useMemo(() => {
-    const analog = tags.filter(t => t.sensorType === 'analog');
-    const digital = tags.filter(t => t.sensorType === 'digital');
-    const totalizer = tags.filter(t => t.sensorType === 'totalizer');
+  const analog = installedTags.filter(t => t.sensorType === 'analog');
+  const digital = installedTags.filter(t => t.sensorType === 'digital');
+  const totalizer = installedTags.filter(t => t.sensorType === 'totalizer');
 
-    // A sensor is "online" = status is 'connected' OR has received data (lastDataTime exists and > 0)
-    const isOnline = (t: typeof tags[0]) =>
-      t.status === 'connected' || (t.lastDataTime && t.lastDataTime.getTime() > 0);
+  const isOnline = (t: typeof installedTags[0]) => getTagConnection(t) !== 'no-data';
 
-    const onlineAnalog = analog.filter(isOnline);
-    const onlineDigital = digital.filter(isOnline);
-    const onlineTotalizer = totalizer.filter(isOnline);
-    const totalOnline = onlineAnalog.length + onlineDigital.length + onlineTotalizer.length;
+  const onlineAnalog = analog.filter(isOnline);
+  const onlineDigital = digital.filter(isOnline);
+  const onlineTotalizer = totalizer.filter(isOnline);
+  const totalOnline = onlineAnalog.length + onlineDigital.length + onlineTotalizer.length;
+  const runningPumps = digital.filter(t => t.value > 0.5 && isOnline(t));
 
-    // Running pumps (value > 0.5 AND online)
-    const runningPumps = digital.filter(t => t.value > 0.5 && isOnline(t));
+  const ptTags = installedTags.filter(t => t.instrumentType === 'pt');
+  const flowTag = installedTags.find(t => t.instrumentType === 'flow');
+  const ltTags = installedTags.filter(t => t.instrumentType === 'lt');
+  const kwTag = installedTags.find(t => t.instrumentType === 'kw');
+  const phTag = installedTags.find(t => t.instrumentType === 'ph');
+  const taTag = installedTags.find(t => t.instrumentType === 'turbidity');
+  const clTag = installedTags.find(t => t.instrumentType === 'chlorine');
 
-    // Pressure sensors
-    const ptTags = tags.filter(t => t.instrumentType === 'pt');
-
-    // Flow
-    const flowTag = tags.find(t => t.instrumentType === 'flow');
-
-    // Level
-    const ltTags = tags.filter(t => t.instrumentType === 'lt');
-
-    // Energy (intake only)
-    const kwTag = tags.find(t => t.instrumentType === 'kw');
-
-    // Water quality (wtp only)
-    const phTag = tags.find(t => t.instrumentType === 'ph');
-    const taTag = tags.find(t => t.instrumentType === 'turbidity');
-    const clTag = tags.find(t => t.instrumentType === 'chlorine');
-
-    return {
-      total: tags.length,
-      analogCount: analog.length,
-      digitalCount: digital.length,
-      totalizerCount: totalizer.length,
-      totalOnline,
-      onlineAnalog: onlineAnalog.length,
-      onlineDigital: onlineDigital.length,
-      onlineTotalizer: onlineTotalizer.length,
-      runningPumps: runningPumps.length,
-      totalPumps: digital.length,
-      ptTags,
-      flowTag,
-      ltTags,
-      kwTag,
-      phTag,
-      taTag,
-      clTag,
-    };
-  }, [tags]);
+  const stats = {
+    total: installedTags.length,
+    analogCount: analog.length,
+    digitalCount: digital.length,
+    totalizerCount: totalizer.length,
+    totalOnline,
+    onlineAnalog: onlineAnalog.length,
+    onlineDigital: onlineDigital.length,
+    onlineTotalizer: onlineTotalizer.length,
+    runningPumps: runningPumps.length,
+    totalPumps: digital.length,
+    ptTags,
+    flowTag,
+    ltTags,
+    kwTag,
+    phTag,
+    taTag,
+    clTag,
+  };
 
   const healthPct = stats.total > 0 ? (stats.totalOnline / stats.total) * 100 : 0;
   const healthColor = healthPct >= 75 ? 'success' : healthPct >= 40 ? 'warning' : 'destructive';
 
   // Build sensor rows for the bar chart
-  const sensorRows = useMemo(() => {
-    const rows: { label: string; value: number; max: number; unit: string; color: string; online: boolean }[] = [];
+  const sensorRows: { label: string; value: number; max: number; unit: string; color: string; online: boolean }[] = [];
 
-    stats.ptTags.forEach(pt => {
-      const online = pt.status === 'connected' || (pt.lastDataTime && pt.lastDataTime.getTime() > 0);
-      rows.push({ label: pt.label.replace(' (PT)', ''), value: pt.value, max: 10, unit: 'Bar', color: 'hsl(var(--primary))', online: !!online });
-    });
+  stats.ptTags.forEach(pt => {
+    const online = getTagConnection(pt) !== 'no-data';
+    sensorRows.push({ label: pt.label.replace(' (PT)', ''), value: pt.value, max: pt.max || 10, unit: pt.unit || 'Bar', color: 'hsl(var(--primary))', online });
+  });
 
-    stats.ltTags.forEach(lt => {
-      const online = lt.status === 'connected' || (lt.lastDataTime && lt.lastDataTime.getTime() > 0);
-      rows.push({ label: lt.label.replace(' (LT)', ''), value: lt.value, max: lt.id.includes('INT') ? 100 : 10, unit: 'm', color: 'hsl(var(--accent))', online: !!online });
-    });
+  stats.ltTags.forEach(lt => {
+    const online = getTagConnection(lt) !== 'no-data';
+    const ltUnit = lt.unit === 'Meter' ? 'm' : (lt.unit || (lt.id.includes('INT') ? 'm' : '%'));
+    const ltMax = lt.max || (lt.id.includes('INT') ? 7 : 100);
+    sensorRows.push({ label: lt.label.replace(' (LT)', ''), value: lt.value, max: ltMax, unit: ltUnit, color: 'hsl(var(--accent))', online });
+  });
 
-    if (stats.flowTag) {
-      const online = stats.flowTag.status === 'connected' || (stats.flowTag.lastDataTime && stats.flowTag.lastDataTime.getTime() > 0);
-      rows.push({ label: 'Flow', value: stats.flowTag.value, max: 200, unit: 'm³/hr', color: 'hsl(var(--success))', online: !!online });
-    }
+  if (stats.flowTag) {
+    const online = getTagConnection(stats.flowTag) !== 'no-data';
+    sensorRows.push({ label: 'Flow', value: stats.flowTag.value, max: stats.flowTag.max || 200, unit: stats.flowTag.unit || 'm³/hr', color: 'hsl(var(--success))', online });
+  }
 
-    if (stats.kwTag) {
-      const online = stats.kwTag.status === 'connected' || (stats.kwTag.lastDataTime && stats.kwTag.lastDataTime.getTime() > 0);
-      rows.push({ label: 'Energy', value: stats.kwTag.value, max: 100, unit: 'kW', color: 'hsl(38, 92%, 50%)', online: !!online });
-    }
+  if (stats.kwTag) {
+    const online = getTagConnection(stats.kwTag) !== 'no-data';
+    sensorRows.push({ label: 'Energy', value: stats.kwTag.value, max: stats.kwTag.max || 100, unit: stats.kwTag.unit || 'kW', color: 'hsl(38, 92%, 50%)', online });
+  }
 
-    if (stats.phTag) {
-      const online = stats.phTag.status === 'connected' || (stats.phTag.lastDataTime && stats.phTag.lastDataTime.getTime() > 0);
-      rows.push({ label: 'pH', value: stats.phTag.value, max: 14, unit: 'pH', color: 'hsl(142, 71%, 45%)', online: !!online });
-    }
-    if (stats.taTag) {
-      const online = stats.taTag.status === 'connected' || (stats.taTag.lastDataTime && stats.taTag.lastDataTime.getTime() > 0);
-      rows.push({ label: 'Turbidity', value: stats.taTag.value, max: 100, unit: 'NTU', color: 'hsl(38, 92%, 50%)', online: !!online });
-    }
-    if (stats.clTag) {
-      const online = stats.clTag.status === 'connected' || (stats.clTag.lastDataTime && stats.clTag.lastDataTime.getTime() > 0);
-      rows.push({ label: 'Chlorine', value: stats.clTag.value, max: 5, unit: 'mg/L', color: 'hsl(199, 89%, 48%)', online: !!online });
-    }
-
-    return rows;
-  }, [stats]);
+  if (stats.phTag) {
+    const online = getTagConnection(stats.phTag) !== 'no-data';
+    sensorRows.push({ label: 'pH', value: stats.phTag.value, max: 14, unit: 'pH', color: 'hsl(142, 71%, 45%)', online });
+  }
+  if (stats.taTag) {
+    const online = getTagConnection(stats.taTag) !== 'no-data';
+    sensorRows.push({ label: 'Turbidity', value: stats.taTag.value, max: 100, unit: 'NTU', color: 'hsl(38, 92%, 50%)', online });
+  }
+  if (stats.clTag) {
+    const online = getTagConnection(stats.clTag) !== 'no-data';
+    sensorRows.push({ label: 'Chlorine', value: stats.clTag.value, max: 5, unit: 'mg/L', color: 'hsl(199, 89%, 48%)', online });
+  }
 
   return (
     <Card className="opacity-0 animate-fade-in relative overflow-hidden border-primary/20" style={{ animationDelay: '500ms' }}>
@@ -179,7 +170,7 @@ const SystemHealthCard: React.FC<SystemHealthCardProps> = memo(({ section }) => 
             </div>
             <div className="space-y-2">
               {sensorRows.map((row, i) => {
-                const pct = Math.min(((row.value - 0) / row.max) * 100, 100);
+                const pct = row.online && row.max > 0 ? Math.min(Math.max((row.value / row.max) * 100, 0), 100) : 0;
                 return (
                   <div key={i} className="flex items-center gap-2">
                     <div className="flex items-center gap-1 w-[70px] shrink-0">
@@ -190,13 +181,19 @@ const SystemHealthCard: React.FC<SystemHealthCardProps> = memo(({ section }) => 
                       <div
                         className="h-full rounded-full transition-all duration-500"
                         style={{
-                          width: `${Math.max(pct, 1)}%`,
+                          width: row.online ? `${Math.max(pct, 1)}%` : '0%',
                           backgroundColor: row.online ? row.color : 'hsl(var(--muted-foreground) / 0.2)',
                         }}
                       />
                     </div>
                     <span className="text-[9px] font-mono font-bold text-foreground tabular-nums w-[50px] text-right shrink-0">
-                      {row.value.toFixed(1)} <span className="text-muted-foreground text-[8px]">{row.unit}</span>
+                      {row.online ? (
+                        <>
+                          {row.value.toFixed(1)} <span className="text-muted-foreground text-[8px]">{row.unit}</span>
+                        </>
+                      ) : (
+                        <span className="text-muted-foreground">--</span>
+                      )}
                     </span>
                   </div>
                 );

@@ -77,11 +77,14 @@ const DataExportSettings: React.FC = () => {
   };
 
   const getStatusBadge = (exp: DataExport) => {
-    const isExpired = new Date(exp.period_end).getTime() < Date.now() - 365 * 24 * 60 * 60 * 1000;
-    if (exp.status === 'cleaned' || isExpired) {
+    if (exp.cleanup_done) {
       return <Badge className="bg-success/20 text-success border-success/30 font-medium"><CheckCircle className="h-3 w-3 mr-1" />Cleaned</Badge>;
     }
-    return <Badge className="bg-primary/20 text-primary border-primary/30 font-medium"><Shield className="h-3 w-3 mr-1" />Active</Badge>;
+    const isExpired = new Date(exp.period_end).getTime() < Date.now() - 365 * 24 * 60 * 60 * 1000;
+    if (exp.status === 'cleaned' || isExpired) {
+      return <Badge className="bg-warning/20 text-warning border-warning/30 font-medium"><Clock className="h-3 w-3 mr-1" />Pending Cleanup</Badge>;
+    }
+    return <Badge className="bg-primary/20 text-primary border-primary/30 font-medium"><Shield className="h-3 w-3 mr-1" />Retained</Badge>;
   };
 
   return (
@@ -144,7 +147,6 @@ const DataExportSettings: React.FC = () => {
                 </TableHeader>
                 <TableBody>
                   {exports.map((exp) => {
-                    const isExpired = new Date(exp.period_end).getTime() < Date.now() - 365 * 24 * 60 * 60 * 1000;
                     return (
                       <TableRow key={exp.id}>
                         <TableCell className="font-mono text-xs">
@@ -163,7 +165,7 @@ const DataExportSettings: React.FC = () => {
                           {format(new Date(exp.created_at), 'dd/MM/yy HH:mm')}
                         </TableCell>
                         <TableCell>
-                          {exp.status !== 'cleaned' && !isExpired && exp.file_path && (
+                          {!exp.cleanup_done && exp.file_path && (
                             <Button size="sm" variant="ghost" onClick={() => downloadExport(exp)} className="h-8 w-8 p-0">
                               <Download className="h-4 w-4" />
                             </Button>

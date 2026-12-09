@@ -51,14 +51,23 @@ const AnimatedBar: React.FC<{
 ));
 AnimatedBar.displayName = 'AnimatedBar';
 
+const IST_DATE_FMT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Kolkata',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+const toIstDateStr = (d: Date): string => IST_DATE_FMT.format(d);
+const getIstHour = (d: Date): number =>
+  Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', hour: 'numeric', hourCycle: 'h23' }).format(d));
+
 const ConsumptionCard: React.FC<ConsumptionCardProps> = memo(({ section }) => {
   const { data: queryData, isLoading } = useQuery({
     queryKey: ['consumption-data', section],
     queryFn: async () => {
-      const today = new Date().toISOString().split('T')[0];
-      const weekAgo = new Date();
-      weekAgo.setDate(weekAgo.getDate() - 6);
-      const weekAgoStr = weekAgo.toISOString().split('T')[0];
+      const today = toIstDateStr(new Date());
+      const todayNoonIst = new Date(`${today}T12:00:00+05:30`);
+      const weekAgoStr = toIstDateStr(new Date(todayNoonIst.getTime() - 6 * 86_400_000));
 
       const [todayResult, weekResult] = await Promise.all([
         supabase
@@ -76,6 +85,7 @@ const ConsumptionCard: React.FC<ConsumptionCardProps> = memo(({ section }) => {
       ]);
 
       if (todayResult.error) throw todayResult.error;
+      if (weekResult.error) throw weekResult.error;
 
       const todayRows = (todayResult.data || []) as ConsumptionRow[];
       const byDate: Record<string, number> = {};
@@ -90,10 +100,10 @@ const ConsumptionCard: React.FC<ConsumptionCardProps> = memo(({ section }) => {
     refetchInterval: 60_000,
   });
 
-  const todayData = queryData?.todayData ?? [];
-  const weeklyData = queryData?.weeklyData ?? [];
+  const todayData = useMemo(() => queryData?.todayData ?? [], [queryData?.todayData]);
+  const weeklyData = useMemo(() => queryData?.weeklyData ?? [], [queryData?.weeklyData]);
 
-  const currentHour = new Date().getHours();
+  const currentHour = getIstHour(new Date());
   const hourlyData = todayData.filter(d => d.hour !== null);
 
   const dailyTotal = useMemo(
@@ -314,10 +324,11 @@ const ConsumptionCard: React.FC<ConsumptionCardProps> = memo(({ section }) => {
                 </span>
                 <span className="font-mono font-bold text-foreground text-sm">{weeklyTotal.toFixed(0)} m³</span>
               </div>
-              <WeeklyWaveChart data={weeklyData.length > 1 ? weeklyData : Array.from({ length: 7 }, (_, i) => {
-                const d = new Date();
-                d.setDate(d.getDate() - (6 - i));
-                return { date: d.toISOString().split('T')[0], total: 0 };
+              <WeeklyWaveChart data={weeklyData.length > 0 ? weeklyData : Array.from({ length: 7 }, (_, i) => {
+                const today = toIstDateStr(new Date());
+                const todayNoonIst = new Date(`${today}T12:00:00+05:30`);
+                const d = new Date(todayNoonIst.getTime() - (6 - i) * 86_400_000);
+                return { date: toIstDateStr(d), total: 0 };
               })} />
             </div>
           </div>
@@ -344,9 +355,9 @@ const WeeklyWaveChart: React.FC<{ data: { date: string; total: number }[] }> = m
   const { linePath, areaPath, dots } = useMemo(() => {
     const maxVal = Math.max(...data.map(d => d.total), 1);
     const points = data.map((d, i) => ({
-      x: padding + (i / (data.length - 1)) * (width - padding * 2),
+      x: data.length > 1 ? padding + (i / (data.length - 1)) * (width - padding * 2) : width / 2,
       y: padding + (1 - d.total / maxVal) * (height - padding * 2),
-      label: new Date(d.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }),
+      label: new Date(`${d.date}T00:00:00+05:30`).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short' }),
       value: d.total,
       isToday: i === data.length - 1,
     }));

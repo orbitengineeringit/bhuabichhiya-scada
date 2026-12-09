@@ -1,10 +1,12 @@
-import React, { memo, useMemo, useId } from 'react';
+import React, { memo, useEffect, useMemo, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Calendar, TrendingUp, TrendingDown, Minus, BarChart3, Droplets, Gauge, Zap, Activity, Database, Clock } from 'lucide-react';
+import { Calendar, BarChart3, Droplets, Gauge, Zap, Activity, Database, Clock } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useScada } from '@/contexts/ScadaContext';
+import { getTagConnection, type ConnectionState } from '@/hooks/useTagConnection';
+import { ALL_SENSORS } from '@/config/buaBicchiyaSensors';
 
 interface HistoricalAnalyticsCardProps {
   section: 'intake' | 'wtp' | 'oht';
@@ -19,6 +21,22 @@ interface DaySummary {
   pumpRuntime: number;
   sampleCount: number;
 }
+
+const UNINSTALLED_TAG_IDS = new Set(
+  ALL_SENSORS.filter(s => s.notInstalled).map(s => s.id)
+);
+
+const IST_DATE_FMT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Kolkata',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+const toIstDateStr = (d: Date): string => IST_DATE_FMT.format(d);
+
+const formatIstDate = (dateStr: string, opts: Intl.DateTimeFormatOptions): string =>
+  new Date(`${dateStr}T00:00:00+05:30`).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', ...opts });
 
 const SECTION_COLORS: Record<string, { primary: string; gradient: string; border: string }> = {
   intake: { primary: 'hsl(199, 89%, 48%)', gradient: 'from-blue-500/10 via-cyan-500/5 to-transparent', border: 'border-blue-500/20' },
@@ -94,21 +112,22 @@ const MiniBarChart: React.FC<{ data: number[]; labels: string[]; color: string; 
 MiniBarChart.displayName = 'MiniBarChart';
 
 /** Live Instrument Status Row */
-const LiveInstrumentRow: React.FC<{ label: string; value: number; unit: string; status: string; color: string }> = memo(({ label, value, unit, status, color }) => {
-  const isLive = status === 'connected';
+const LiveInstrumentRow: React.FC<{ label: string; value: number; unit: string; connection: ConnectionState; color: string }> = memo(({ label, value, unit, connection, color }) => {
+  const isLive = connection !== 'no-data';
+  const isStale = connection === 'stale';
   const isZero = value === 0 && isLive;
   return (
     <div className="flex items-center gap-2 py-1.5 px-2 rounded-lg hover:bg-muted/20 transition-colors">
-      <div className={`w-2 h-2 rounded-full shrink-0 ${isLive ? 'bg-success animate-pulse' : 'bg-muted-foreground/30'}`} />
+      <div className={`w-2 h-2 rounded-full shrink-0 ${isStale ? 'bg-warning' : isLive ? 'bg-success animate-pulse' : 'bg-muted-foreground/30'}`} />
       <span className="text-[10px] font-bold text-muted-foreground flex-1 truncate">{label}</span>
       <span className="text-xs font-mono font-bold tabular-nums" style={{ color: isLive ? color : 'hsl(var(--muted-foreground))' }}>
-        {value.toFixed(1)}
+        {isLive ? value.toFixed(1) : '--'}
       </span>
       <span className="text-[9px] text-muted-foreground">{unit}</span>
       <span className={`text-[8px] px-1.5 py-0.5 rounded-full font-bold ${
-        isLive ? 'bg-success/10 text-success' : 'bg-muted/50 text-muted-foreground'
+        isStale ? 'bg-warning/15 text-warning' : isLive ? 'bg-success/10 text-success' : 'bg-muted/50 text-muted-foreground'
       }`}>
-        {isLive ? (isZero ? 'ZERO' : 'LIVE') : 'OFF'}
+        {isStale ? 'STALE' : isLive ? (isZero ? 'ZERO' : 'LIVE') : 'OFF'}
       </span>
     </div>
   );
@@ -118,91 +137,184 @@ LiveInstrumentRow.displayName = 'LiveInstrumentRow';
 const HistoricalAnalyticsCard: React.FC<HistoricalAnalyticsCardProps> = memo(({ section }) => {
   const colors = SECTION_COLORS[section];
   const { intakeTags, wtpTags, ohtTags } = useScada();
+  const [tick, setTick] = useState(0);
 
-  // Get live tags for this section
+  useEffect(() => {
+    const id = setInterval(() => setTick(t => (t + 1) % 1_000_000), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Get live tags for this section (excluding notInstalled sensors)
   const liveTags = section === 'intake' ? intakeTags : section === 'wtp' ? wtpTags : ohtTags;
+  const levelUnit = section === 'intake' ? 'm' : '%';
 
-  // Build live instrument summary
-  const liveInstruments = useMemo(() => {
-    return liveTags.map(tag => ({
-      id: tag.id,
-      label: tag.label,
-      value: tag.value,
-      unit: tag.unit,
-      status: tag.status || 'disconnected',
-      instrumentType: tag.instrumentType,
-    }));
-  }, [liveTags]);
+  // Build live instrument summary (evaluated on each 1s tick)
+  const installedTags = useMemo(() => liveTags.filter(t => !t.notInstalled), [liveTags]);
 
-  const liveStats = useMemo(() => {
-    const totalInstruments = liveInstruments.length;
-    const onlineCount = liveInstruments.filter(i => i.status === 'connected').length;
-    const activeCount = liveInstruments.filter(i => i.status === 'connected' && i.value > 0).length;
-    
-    const levelTags = liveInstruments.filter(i => i.instrumentType === 'lt');
-    const flowTags = liveInstruments.filter(i => i.instrumentType === 'flow');
-    const ptTags = liveInstruments.filter(i => i.instrumentType === 'pt');
-    
-    const avgLevel = levelTags.length > 0 ? levelTags.reduce((s, t) => s + t.value, 0) / levelTags.length : 0;
-    const totalFlow = flowTags.reduce((s, t) => s + t.value, 0);
-    const avgPressure = ptTags.length > 0 ? ptTags.reduce((s, t) => s + t.value, 0) / ptTags.length : 0;
+  const liveInstruments = installedTags.map(tag => ({
+    id: tag.id,
+    label: tag.label,
+    value: tag.value,
+    unit: tag.unit,
+    connection: getTagConnection(tag),
+    instrumentType: tag.instrumentType,
+  }));
 
-    return { totalInstruments, onlineCount, activeCount, avgLevel, totalFlow, avgPressure };
-  }, [liveInstruments]);
+  const onlineInstruments = liveInstruments.filter(i => i.connection !== 'no-data');
+  const levelOnlineTags = onlineInstruments.filter(i => i.instrumentType === 'lt');
+  const flowOnlineTags = onlineInstruments.filter(i => i.instrumentType === 'flow');
+  const ptOnlineTags = onlineInstruments.filter(i => i.instrumentType === 'pt');
+  const liveStats = {
+    totalInstruments: liveInstruments.length,
+    onlineCount: onlineInstruments.length,
+    activeCount: onlineInstruments.filter(i => i.value > 0).length,
+    avgLevel: levelOnlineTags.length > 0 ? levelOnlineTags.reduce((s, t) => s + t.value, 0) / levelOnlineTags.length : null,
+    totalFlow: flowOnlineTags.length > 0 ? flowOnlineTags.reduce((s, t) => s + t.value, 0) : null,
+    avgPressure: ptOnlineTags.length > 0 ? ptOnlineTags.reduce((s, t) => s + t.value, 0) / ptOnlineTags.length : null,
+  };
 
   const { data: historicalData, isLoading } = useQuery({
     queryKey: ['historical-analytics', section],
     queryFn: async () => {
-      const endDate = new Date();
-      const startDate = new Date();
-      startDate.setDate(startDate.getDate() - 6);
-      const startStr = startDate.toISOString().split('T')[0];
+      const todayIst = toIstDateStr(new Date());
+      const todayNoonIst = new Date(`${todayIst}T12:00:00+05:30`);
 
-      const [aggRes, consRes, pumpRes] = await Promise.all([
-        supabase.from('historian_aggregates').select('*').eq('section', section).gte('bucket_start', startStr).order('bucket_start', { ascending: true }),
-        supabase.from('consumption_data').select('*').eq('section', section).gte('date', startStr).order('date', { ascending: true }),
-        section !== 'oht'
-          ? supabase.from('pump_analytics').select('*').eq('section', section).gte('date', startStr).order('date', { ascending: true })
-          : Promise.resolve({ data: [] }),
-      ]);
-
-      const days: Record<string, DaySummary> = {};
-      for (let i = 0; i < 7; i++) {
-        const d = new Date(startDate);
-        d.setDate(d.getDate() + i);
-        const dateStr = d.toISOString().split('T')[0];
-        days[dateStr] = { date: dateStr, avgLevel: 0, avgPressure: 0, avgFlow: 0, totalConsumption: 0, pumpRuntime: 0, sampleCount: 0 };
+      interface DayAcc {
+        date: string;
+        levelSum: number;
+        levelCount: number;
+        pressureSum: number;
+        pressureCount: number;
+        flowSum: number;
+        flowCount: number;
+        totalConsumption: number;
+        pumpRuntime: number;
+        sampleCount: number;
       }
 
-      for (const agg of (aggRes.data || [])) {
-        const dateStr = agg.bucket_start.split('T')[0];
-        if (!days[dateStr]) continue;
+      const dayAccs: Record<string, DayAcc> = {};
+      let startStr = todayIst;
+      for (let i = 6; i >= 0; i--) {
+        const d = new Date(todayNoonIst.getTime() - i * 86_400_000);
+        const dateStr = toIstDateStr(d);
+        if (i === 6) startStr = dateStr;
+        dayAccs[dateStr] = {
+          date: dateStr,
+          levelSum: 0,
+          levelCount: 0,
+          pressureSum: 0,
+          pressureCount: 0,
+          flowSum: 0,
+          flowCount: 0,
+          totalConsumption: 0,
+          pumpRuntime: 0,
+          sampleCount: 0,
+        };
+      }
+
+      const startBucketIso = new Date(`${startStr}T00:00:00+05:30`).toISOString();
+
+      const fetchAllAggregates = async () => {
+        interface AggRow {
+          id: string;
+          tag_id: string;
+          section: string;
+          avg_value: number | null;
+          bucket_start: string;
+          sample_count: number | null;
+        }
+        const rows: AggRow[] = [];
+        const PAGE = 1000;
+        let page = 0;
+        while (true) {
+          const from = page * PAGE;
+          const to = from + PAGE - 1;
+          const aggRes = await supabase
+            .from('historian_aggregates')
+            .select('*')
+            .eq('section', section)
+            .gte('bucket_start', startBucketIso)
+            .order('bucket_start', { ascending: true })
+            .order('id', { ascending: true })
+            .range(from, to);
+          if (aggRes.error) throw aggRes.error;
+          const batch = aggRes.data || [];
+          rows.push(...batch);
+          if (batch.length < PAGE) break;
+          page++;
+        }
+        return rows;
+      };
+
+      const consQuery = section === 'oht'
+        ? supabase.from('consumption_data').select('*').in('section', ['oht', 'oht-1', 'oht-2', 'oht-3']).gte('date', startStr).order('date', { ascending: true })
+        : supabase.from('consumption_data').select('*').eq('section', section).gte('date', startStr).order('date', { ascending: true });
+
+      const pumpQuery = section !== 'oht'
+        ? supabase.from('pump_analytics').select('*').eq('section', section).gte('date', startStr).order('date', { ascending: true })
+        : Promise.resolve({ data: [], error: null });
+
+      const [aggRows, consRes, pumpRes] = await Promise.all([
+        fetchAllAggregates(),
+        consQuery,
+        pumpQuery,
+      ]);
+
+      if (consRes.error) throw consRes.error;
+      if (pumpRes.error) throw pumpRes.error;
+
+      for (const agg of aggRows) {
+        if (UNINSTALLED_TAG_IDS.has(agg.tag_id)) continue;
+        const dateStr = toIstDateStr(new Date(agg.bucket_start));
+        const acc = dayAccs[dateStr];
+        if (!acc) continue;
+        const val = agg.avg_value !== null && agg.avg_value !== undefined ? Number(agg.avg_value) : NaN;
+        if (!Number.isFinite(val)) continue;
         const tagId = agg.tag_id?.toLowerCase() || '';
-        if (tagId.includes('lt') || tagId.includes('level')) days[dateStr].avgLevel = Math.max(days[dateStr].avgLevel, Number(agg.avg_value));
-        if (tagId.includes('pt') && !tagId.includes('com')) days[dateStr].avgPressure = Math.max(days[dateStr].avgPressure, Number(agg.avg_value));
-        if (tagId.includes('flow')) days[dateStr].avgFlow += Number(agg.avg_value);
-        days[dateStr].sampleCount += agg.sample_count;
+        if (tagId.includes('lt') || tagId.includes('level')) {
+          acc.levelSum += val;
+          acc.levelCount += 1;
+        }
+        if (tagId.includes('pt') && !tagId.includes('com')) {
+          acc.pressureSum += val;
+          acc.pressureCount += 1;
+        }
+        if (tagId.includes('flow')) {
+          acc.flowSum += val;
+          acc.flowCount += 1;
+        }
+        acc.sampleCount += Number(agg.sample_count || 0);
       }
 
       for (const c of (consRes.data || [])) {
-        if (days[c.date]) days[c.date].totalConsumption += Number(c.hourly_consumption || 0);
+        if (dayAccs[c.date]) dayAccs[c.date].totalConsumption += Number(c.hourly_consumption || 0);
       }
 
-      for (const p of ((pumpRes as any).data || [])) {
-        if (days[p.date]) days[p.date].pumpRuntime += Number(p.runtime_seconds || 0);
+      for (const p of (pumpRes.data || [])) {
+        if (dayAccs[p.date]) dayAccs[p.date].pumpRuntime += Number(p.runtime_seconds || 0);
       }
 
-      return Object.values(days).sort((a, b) => a.date.localeCompare(b.date));
+      return Object.values(dayAccs)
+        .sort((a, b) => a.date.localeCompare(b.date))
+        .map<DaySummary>(acc => ({
+          date: acc.date,
+          avgLevel: acc.levelCount > 0 ? acc.levelSum / acc.levelCount : 0,
+          avgPressure: acc.pressureCount > 0 ? acc.pressureSum / acc.pressureCount : 0,
+          avgFlow: acc.flowCount > 0 ? acc.flowSum / acc.flowCount : 0,
+          totalConsumption: acc.totalConsumption,
+          pumpRuntime: acc.pumpRuntime,
+          sampleCount: acc.sampleCount,
+        }));
     },
     staleTime: 60_000,
     refetchInterval: 120_000,
   });
 
-  const summaries = historicalData || [];
+  const summaries = useMemo(() => historicalData ?? [], [historicalData]);
   const hasHistoricalData = summaries.some(s => s.sampleCount > 0 || s.totalConsumption > 0 || s.pumpRuntime > 0);
 
   const dateLabels = useMemo(() =>
-    summaries.map(s => new Date(s.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })),
+    summaries.map(s => formatIstDate(s.date, { day: '2-digit', month: 'short' })),
     [summaries]
   );
 
@@ -267,17 +379,17 @@ const HistoricalAnalyticsCard: React.FC<HistoricalAnalyticsCardProps> = memo(({ 
               <div className="grid grid-cols-3 gap-2 mb-3">
                 <div className="rounded-xl p-2.5 text-center bg-primary/5 border border-primary/10">
                   <div className="text-[9px] text-primary/70 uppercase tracking-wider font-bold mb-1">Level</div>
-                  <div className="text-lg font-mono font-bold text-primary tabular-nums">{liveStats.avgLevel.toFixed(1)}</div>
-                  <div className="text-[9px] text-muted-foreground">m</div>
+                  <div className="text-lg font-mono font-bold text-primary tabular-nums">{liveStats.avgLevel !== null ? liveStats.avgLevel.toFixed(1) : '--'}</div>
+                  <div className="text-[9px] text-muted-foreground">{levelUnit}</div>
                 </div>
                 <div className="rounded-xl p-2.5 text-center bg-success/5 border border-success/10">
                   <div className="text-[9px] text-success/70 uppercase tracking-wider font-bold mb-1">Flow</div>
-                  <div className="text-lg font-mono font-bold text-success tabular-nums">{liveStats.totalFlow.toFixed(1)}</div>
+                  <div className="text-lg font-mono font-bold text-success tabular-nums">{liveStats.totalFlow !== null ? liveStats.totalFlow.toFixed(1) : '--'}</div>
                   <div className="text-[9px] text-muted-foreground">m³/hr</div>
                 </div>
                 <div className="rounded-xl p-2.5 text-center bg-accent/5 border border-accent/10">
                   <div className="text-[9px] text-accent/70 uppercase tracking-wider font-bold mb-1">Pressure</div>
-                  <div className="text-lg font-mono font-bold text-accent tabular-nums">{liveStats.avgPressure.toFixed(1)}</div>
+                  <div className="text-lg font-mono font-bold text-accent tabular-nums">{liveStats.avgPressure !== null ? liveStats.avgPressure.toFixed(1) : '--'}</div>
                   <div className="text-[9px] text-muted-foreground">Bar</div>
                 </div>
               </div>
@@ -290,7 +402,7 @@ const HistoricalAnalyticsCard: React.FC<HistoricalAnalyticsCardProps> = memo(({ 
                     label={inst.label}
                     value={inst.value}
                     unit={inst.unit}
-                    status={inst.status}
+                    connection={inst.connection}
                     color={colors.primary}
                   />
                 ))}
@@ -333,7 +445,7 @@ const HistoricalAnalyticsCard: React.FC<HistoricalAnalyticsCardProps> = memo(({ 
                   {peakDay && peakDay.totalConsumption > 0 ? peakDay.totalConsumption.toFixed(0) : '—'}
                 </div>
                 <div className="text-[10px] text-muted-foreground mt-1 font-medium">
-                  {peakDay && peakDay.totalConsumption > 0 ? new Date(peakDay.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : 'No data'}
+                  {peakDay && peakDay.totalConsumption > 0 ? formatIstDate(peakDay.date, { day: '2-digit', month: 'short' }) : 'No data'}
                 </div>
               </div>
             </div>
@@ -342,7 +454,7 @@ const HistoricalAnalyticsCard: React.FC<HistoricalAnalyticsCardProps> = memo(({ 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <MiniBarChart data={summaries.map(s => s.totalConsumption)} labels={dateLabels} color="hsl(var(--primary))" unit="m³" title="Daily Consumption" icon={<Droplets className="h-3.5 w-3.5 text-primary" />} />
               <MiniBarChart data={summaries.map(s => s.avgFlow)} labels={dateLabels} color="hsl(var(--success))" unit="m³/hr" title="Avg Flow Rate" icon={<Activity className="h-3.5 w-3.5 text-success" />} />
-              <MiniBarChart data={summaries.map(s => s.avgLevel)} labels={dateLabels} color="hsl(var(--accent))" unit="m" title="Avg Level" icon={<Gauge className="h-3.5 w-3.5 text-accent" />} />
+              <MiniBarChart data={summaries.map(s => s.avgLevel)} labels={dateLabels} color="hsl(var(--accent))" unit={levelUnit} title="Avg Level" icon={<Gauge className="h-3.5 w-3.5 text-accent" />} />
               {section !== 'oht' ? (
                 <MiniBarChart data={summaries.map(s => s.pumpRuntime / 3600)} labels={dateLabels} color="hsl(38, 92%, 50%)" unit="hrs" title="Pump Runtime" icon={<Zap className="h-3.5 w-3.5 text-warning" />} />
               ) : (
@@ -372,9 +484,8 @@ const HistoricalAnalyticsCard: React.FC<HistoricalAnalyticsCardProps> = memo(({ 
                     <tbody>
                       {summaries.map((day, i) => {
                         const isToday = i === todayIdx;
-                        const dateObj = new Date(day.date);
-                        const dayName = dateObj.toLocaleDateString('en-IN', { weekday: 'short' });
-                        const dateStr = dateObj.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+                        const dayName = formatIstDate(day.date, { weekday: 'short' });
+                        const dateStr = formatIstDate(day.date, { day: '2-digit', month: 'short' });
                         return (
                           <tr key={day.date} className={`border-b border-border/20 transition-colors hover:bg-muted/20 ${isToday ? 'bg-primary/5' : ''}`}>
                             <td className="px-3 py-2.5">
@@ -386,7 +497,7 @@ const HistoricalAnalyticsCard: React.FC<HistoricalAnalyticsCardProps> = memo(({ 
                               </div>
                             </td>
                             <td className="text-right px-3 py-2.5 font-mono font-bold tabular-nums">
-                              <span className={day.avgLevel > 0 ? 'text-accent' : 'text-muted-foreground'}>{day.avgLevel.toFixed(1)} m</span>
+                              <span className={day.avgLevel > 0 ? 'text-accent' : 'text-muted-foreground'}>{day.avgLevel.toFixed(1)} {levelUnit}</span>
                             </td>
                             <td className="text-right px-3 py-2.5 font-mono font-bold tabular-nums">
                               <span className={day.avgFlow > 0 ? 'text-success' : 'text-muted-foreground'}>{day.avgFlow.toFixed(1)} m³/hr</span>
