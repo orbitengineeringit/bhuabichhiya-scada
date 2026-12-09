@@ -8,8 +8,9 @@ import { logError, logDebug, logWarn, logInfo } from '@/lib/errorLogger';
 import {
   ALL_OHT_SENSORS, INTAKE_SENSORS, WTP_SENSORS, ALL_SENSORS,
   VALID_OHT_KEYS, VALID_INTAKE_KEYS, VALID_WTP_KEYS,
-  BuaBicchiyaSensor, PT_TO_PUMP_MAP, normalizeOhtMqttKey,
+  BuaBicchiyaSensor, PT_TO_PUMP_MAP, normalizeOhtMqttKey, normalizeWtpMqttKey,
 } from '@/config/buaBicchiyaSensors';
+import { OFFLINE_AFTER_MS } from '@/hooks/useTagConnection';
 
 interface TagUpdate {
   tagId: string;
@@ -19,9 +20,18 @@ interface TagUpdate {
   reason?: 'interval' | 'abnormal' | 'alarm' | 'state_change';
 }
 
-const DISCONNECT_TIMEOUT_MS = 3000;
 const ABNORMAL_DELTA_PCT = 0.12;        // 12% of sensor range
 const FLUSH_INTERVAL_MS = 30 * 1000;    // batch-write queue to DB every 30s
+
+const isCorruptNumericValue = (sensor: BuaBicchiyaSensor, value: number): boolean => {
+  const isNegativeOverflow = value < sensor.min - Math.max(1.0, sensor.max * 0.1);
+  const isPositiveOverflow =
+    value > sensor.max * 2.0 ||
+    value === 32767 ||
+    value === 65535 ||
+    value > 1e10;
+  return isNegativeOverflow || isPositiveOverflow;
+};
 
 const isAbnormalReading = (sensor: BuaBicchiyaSensor, value: number): boolean => {
   switch (sensor.instrumentType) {
@@ -81,25 +91,41 @@ export const useMqttTagSync = (
   // Timestamp tracker for the last received message per section (TDM Case E Gateway check)
   const lastMessageTime = useRef<Map<string, number>>(new Map());
 
+  // Keep refs to latest tag lists so helpers never read stale React closures
+  const intakeTagsRef = useRef<TagData[]>(intakeTags);
+  const wtpTagsRef = useRef<TagData[]>(wtpTags);
+  intakeTagsRef.current = intakeTags;
+  wtpTagsRef.current = wtpTags;
+
   // Helper to determine if pressure alarm should be suppressed due to no flow
-  const isPressureSuppressed = (sensorId: string, currentTags: TagData[]): boolean => {
+  const isPressureSuppressed = (
+    sensorId: string,
+    currentTags: TagData[],
+    latestValues: Map<string, number>,
+    incomingSensorIds: Set<string>
+  ): boolean => {
     const getSectionFlowValue = (sec: 'intake' | 'wtp', flowTagId: string): number => {
-      const localTags = sec === 'intake' ? intakeTags : wtpTags;
+      if (incomingSensorIds.has(flowTagId)) {
+        const liveVal = latestValues.get(flowTagId);
+        if (liveVal !== undefined) return liveVal;
+      }
+
+      const localTags = sec === 'intake' ? intakeTagsRef.current : wtpTagsRef.current;
       const localFlow = localTags.find(t => t.id === flowTagId);
-      
+
       // If local flow sensor is online and valid, use it
       if (localFlow && localFlow.status === 'connected' && localFlow.value !== null) {
         return localFlow.value;
       }
-      
+
       // Fallback to cross-section redundancy (Intake outflow matches WTP raw water inflow)
-      const crossTags = sec === 'intake' ? wtpTags : intakeTags;
+      const crossTags = sec === 'intake' ? wtpTagsRef.current : intakeTagsRef.current;
       const crossFlowId = sec === 'intake' ? 'WTP-Flow-IN' : 'INT-Flow';
       const crossFlow = crossTags.find(t => t.id === crossFlowId);
       if (crossFlow && crossFlow.status === 'connected' && crossFlow.value !== null) {
         return crossFlow.value;
       }
-      
+
       return 999.0; // If both are offline, disable suppression (safety fallback)
     };
 
@@ -114,7 +140,12 @@ export const useMqttTagSync = (
     if (sensorId.startsWith('OHT') && sensorId.includes('-PT')) {
       const ohtNum = sensorId.match(/OHT(\d+)/)?.[1];
       if (ohtNum) {
-        const flowTag = currentTags.find(t => t.id === `OHT${ohtNum}-Flow-IN`);
+        const flowTagId = `OHT${ohtNum}-Flow-IN`;
+        if (incomingSensorIds.has(flowTagId)) {
+          const liveVal = latestValues.get(flowTagId);
+          if (liveVal !== undefined) return liveVal < 1.0;
+        }
+        const flowTag = currentTags.find(t => t.id === flowTagId);
         if (!flowTag || flowTag.status !== 'connected' || flowTag.value === null) {
           return false; // local flow sensor offline, disable suppression
         }
@@ -134,9 +165,9 @@ export const useMqttTagSync = (
       const wtpLast = lastMessageTime.current.get('wtp') || 0;
       const ohtLast = lastMessageTime.current.get('oht') || 0;
 
-      const isGatewayOffline = (intakeLast > 0 && nowTime - intakeLast > 120000) &&
-                               (wtpLast > 0 && nowTime - wtpLast > 120000) &&
-                               (ohtLast > 0 && nowTime - ohtLast > 120000);
+      const isGatewayOffline = (intakeLast > 0 && nowTime - intakeLast > OFFLINE_AFTER_MS) &&
+                               (wtpLast > 0 && nowTime - wtpLast > OFFLINE_AFTER_MS) &&
+                               (ohtLast > 0 && nowTime - ohtLast > OFFLINE_AFTER_MS);
 
       if (isGatewayOffline) {
         const gwKey = 'SCADA-Gateway-Offline';
@@ -177,7 +208,7 @@ export const useMqttTagSync = (
         setter(prev => prev.map(tag => {
           if (tag.source === 'mqtt' && tag.lastDataTime) {
             const elapsed = nowTime - tag.lastDataTime.getTime();
-            const timeout = 120000; // 120s (2 min grace timeout across all cellular stations)
+            const timeout = OFFLINE_AFTER_MS; // Aligned with useTagConnection offline threshold (120s)
             if (elapsed > timeout && tag.status !== 'disconnected') {
               const msg = `Communication Loss: ${tag.label} (${tag.id}) is offline (No cellular GPRS data for ${Math.round(elapsed / 1000)}s)`;
               addAlarm({
@@ -211,6 +242,7 @@ export const useMqttTagSync = (
         .eq('section', section).eq('tag_id', tagId).limit(1).maybeSingle();
       if (existing?.id) { tagConfigCache.current.set(key, existing.id); return; }
       const sensor = ALL_SENSORS.find(s => s.id === tagId && s.section === section);
+      if (sensor?.notInstalled) return;
       const { data: created } = await supabase.from('tag_config').insert({
         section, tag_id: tagId, label: sensor?.label || '', unit: sensor?.unit || '',
         is_active: true, activated_at: new Date().toISOString(),
@@ -296,17 +328,36 @@ export const useMqttTagSync = (
     const latestValues = new Map<string, number>();
     tags.forEach(t => latestValues.set(t.id, t.value));
 
+    const normalizeKeyForSection = (rawKey: string): string => {
+      if (section === 'oht') return normalizeOhtMqttKey(rawKey);
+      if (section === 'wtp') return normalizeWtpMqttKey(rawKey);
+      return rawKey;
+    };
+
+    // Pre-populate latestValues with all valid normalized numeric values from the incoming payload
+    // so cross-sensor checks (e.g. WTP-LT-CW echo jitter vs WTP-Flow-IN, PT vs Flow) are order-independent.
+    const incomingSensorIds = new Set<string>();
+    for (const [rawKey, rawValue] of Object.entries(payload)) {
+      const mqttKey = normalizeKeyForSection(rawKey);
+      if (!validKeys.includes(rawKey) && !validKeys.includes(mqttKey)) continue;
+      const sensor = sensors.find(s => s.mqttKey === mqttKey || s.mqttKey === rawKey);
+      if (!sensor || incomingSensorIds.has(sensor.id)) continue;
+      if (rawValue === null || rawValue === undefined) continue;
+      const parsedNum = typeof rawValue === 'string' ? parseFloat(rawValue) : rawValue;
+      if (typeof parsedNum !== 'number' || Number.isNaN(parsedNum) || !Number.isFinite(parsedNum)) continue;
+      if (isCorruptNumericValue(sensor, parsedNum)) continue;
+      latestValues.set(sensor.id, parsedNum);
+      incomingSensorIds.add(sensor.id);
+    }
+
     // Track processed sensor IDs in this message cycle to avoid duplicate updates from alias keys
     const processedSensorIds = new Set<string>();
 
     for (const [rawKey, rawValue] of Object.entries(payload)) {
-      let mqttKey = rawKey;
-      if (section === 'oht') {
-        mqttKey = normalizeOhtMqttKey(rawKey);
-      }
+      const mqttKey = normalizeKeyForSection(rawKey);
       if (!validKeys.includes(rawKey) && !validKeys.includes(mqttKey)) continue;
 
-      const value = typeof rawValue === 'string' ? parseFloat(rawValue) : rawValue;
+      const parsedValue = typeof rawValue === 'string' ? parseFloat(rawValue) : rawValue;
       
       const sensor = sensors.find(s => s.mqttKey === mqttKey || s.mqttKey === rawKey);
       if (!sensor) continue;
@@ -317,16 +368,15 @@ export const useMqttTagSync = (
 
       const existingTag = tags.find(t => t.id === sensorId);
 
-      // --- MLTCV Layer 1: Raw Signal Validation (NaN/Overflow Checks) ---
-      const isNaNOrInfinite = value === null || value === undefined || isNaN(value) || !Number.isFinite(value);
-      const isNegativeOverflow = !isNaNOrInfinite && (value < sensor.min - Math.max(1.0, sensor.max * 0.1));
-      const isPositiveOverflow = !isNaNOrInfinite && (
-        value > sensor.max * 2.0 || 
-        value === 32767 || 
-        value === 65535 || 
-        value > 1e10
-      );
-      const isCorrupt = isNaNOrInfinite || isNegativeOverflow || isPositiveOverflow;
+      // --- MLTCV Layer 1: Raw Signal Validation (NaN/Null/Overflow Checks) ---
+      const isNaNOrInfinite =
+        parsedValue === null ||
+        parsedValue === undefined ||
+        typeof parsedValue !== 'number' ||
+        Number.isNaN(parsedValue) ||
+        !Number.isFinite(parsedValue);
+      const isNegativeOverflow = !isNaNOrInfinite && (parsedValue < sensor.min - Math.max(1.0, sensor.max * 0.1));
+      const isCorrupt = isNaNOrInfinite || isCorruptNumericValue(sensor, parsedValue);
 
       if (isCorrupt) {
         pendingLogs.current.push({
@@ -341,7 +391,7 @@ export const useMqttTagSync = (
           alarmActiveSince.current.set(faultKey, nowTime);
         } else if (nowTime - faultStart > 30000) {
           const type = isNegativeOverflow ? 'Sensor Wire Break' : 'Signal Overflow';
-          const msg = `Telemetry Fault: ${sensor.label} (${sensorId}) is reading corrupt value: ${value}. (${type})`;
+          const msg = `Telemetry Fault: ${sensor.label} (${sensorId}) is reading corrupt value: ${parsedValue}. (${type})`;
           addAlarm({
             tagId: sensorId, tagConfigId: existingTag?.dbId, label: sensor.label,
             value: 0, unit: sensor.unit, type: 'Low', message: msg,
@@ -350,6 +400,8 @@ export const useMqttTagSync = (
         }
         continue;
       }
+
+      const value = parsedValue as number;
 
       alarmActiveSince.current.delete(`${sensorId}-SignalFault`);
 
@@ -492,7 +544,7 @@ export const useMqttTagSync = (
         // Suppress alarms if pressure is low but pump is stopped (Condition 2)
         let suppressed = false;
         if (isLowAlarm && (sensor.instrumentType === 'pt' || sensor.instrumentType === 'combined_pt')) {
-          suppressed = isPressureSuppressed(sensorId, tags);
+          suppressed = isPressureSuppressed(sensorId, tags, latestValues, incomingSensorIds);
         }
 
         // MLTCV Layer 3: Low Pressure Consensus check
@@ -592,6 +644,7 @@ export const useMqttTagSync = (
       // --- Pump Motor Short Cycling Watchdog (MCC Rule 2) ---
       const pumpId = PT_TO_PUMP_MAP[sensorId];
       if (pumpId && pumpValue !== null) {
+        latestValues.set(pumpId, pumpValue);
         const prevPumpTag = tags.find(t => t.id === pumpId);
         const prevPumpValue = prevPumpTag ? prevPumpTag.value : 0;
 

@@ -103,24 +103,83 @@ serve(async (req) => {
     if (tcError) throw tcError;
 
     let aggregatedCount = 0;
+    const errors: Array<{ tag_id: string; section: string; error: string }> = [];
 
     // ----------------------------------------------------------------
-    // Process each tag: compute avg/min/max from historian_logs
+    // Fetch all historian_logs for the bucket (paginated, no 1000-row cap)
     // ----------------------------------------------------------------
-    for (const tc of tagConfigs || []) {
+    const bucketStartIso = bucketStart.toISOString();
+    const bucketEndIso = bucketEnd.toISOString();
+    const PAGE_SIZE = 1000;
+
+    const valuesByConfigId = new Map<string, number[]>();
+    const valuesByTagSection = new Map<string, number[]>();
+
+    let page = 0;
+    let hasMore = true;
+    while (hasMore) {
+      const from = page * PAGE_SIZE;
+      const to = from + PAGE_SIZE - 1;
       const { data: logs, error: logsError } = await supabase
         .from('historian_logs')
-        .select('value')
-        .eq('tag_config_id', tc.id)
-        .gte('timestamp', bucketStart.toISOString())
-        .lt('timestamp', bucketEnd.toISOString());
+        .select('tag_config_id, tag_id, section, value')
+        .gte('timestamp', bucketStartIso)
+        .lt('timestamp', bucketEndIso)
+        .order('timestamp', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to);
 
-      if (logsError || !logs || logs.length === 0) continue;
+      if (logsError) throw logsError;
 
-      const values = logs.map(l => Number(l.value));
-      const avg = values.reduce((a, b) => a + b, 0) / values.length;
-      const min = Math.min(...values);
-      const max = Math.max(...values);
+      const batch = logs ?? [];
+      for (const row of batch) {
+        // Filter out null/empty/non-finite values BEFORE Number() so null never becomes 0
+        if (row.value === null || row.value === undefined || row.value === '') continue;
+        const val = Number(row.value);
+        if (!Number.isFinite(val)) continue;
+
+        if (row.tag_config_id) {
+          let list = valuesByConfigId.get(row.tag_config_id);
+          if (!list) {
+            list = [];
+            valuesByConfigId.set(row.tag_config_id, list);
+          }
+          list.push(val);
+        } else {
+          // Fall back to (tag_id, section) for older rows with null tag_config_id
+          const key = `${row.tag_id}\0${row.section}`;
+          let list = valuesByTagSection.get(key);
+          if (!list) {
+            list = [];
+            valuesByTagSection.set(key, list);
+          }
+          list.push(val);
+        }
+      }
+
+      page++;
+      hasMore = batch.length === PAGE_SIZE;
+    }
+
+    // ----------------------------------------------------------------
+    // Process each active tag: compute avg/min/max and upsert
+    // ----------------------------------------------------------------
+    for (const tc of tagConfigs || []) {
+      const byId = valuesByConfigId.get(tc.id) ?? [];
+      const byFallback = valuesByTagSection.get(`${tc.tag_id}\0${tc.section}`) ?? [];
+      const values = byFallback.length === 0 ? byId : byId.concat(byFallback);
+
+      if (values.length === 0) continue;
+
+      let sum = 0;
+      let min = Infinity;
+      let max = -Infinity;
+      for (const v of values) {
+        sum += v;
+        if (v < min) min = v;
+        if (v > max) max = v;
+      }
+      const avg = sum / values.length;
 
       const { error: upsertError } = await supabase
         .from('historian_aggregates')
@@ -128,7 +187,7 @@ serve(async (req) => {
           tag_config_id: tc.id,
           tag_id: tc.tag_id,
           section: tc.section,
-          bucket_start: bucketStart.toISOString(),
+          bucket_start: bucketStartIso,
           bucket_size: '1h',
           avg_value: parseFloat(avg.toFixed(4)),
           min_value: parseFloat(min.toFixed(4)),
@@ -136,17 +195,27 @@ serve(async (req) => {
           sample_count: values.length,
         }, { onConflict: 'tag_config_id,bucket_start,bucket_size', ignoreDuplicates: false });
 
-      if (!upsertError) aggregatedCount++;
+      if (upsertError) {
+        console.error(`[aggregate-data] Upsert failed for ${tc.tag_id} (${tc.section}):`, upsertError.message);
+        errors.push({ tag_id: tc.tag_id, section: tc.section, error: upsertError.message });
+      } else {
+        aggregatedCount++;
+      }
     }
 
     return new Response(
       JSON.stringify({
-        success: true,
+        success: errors.length === 0,
         aggregated: aggregatedCount,
-        bucket: bucketStart.toISOString(),
-        bucket_end: bucketEnd.toISOString(),
+        failed: errors.length,
+        ...(errors.length > 0 ? { errors } : {}),
+        bucket: bucketStartIso,
+        bucket_end: bucketEndIso,
       }),
-      { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      {
+        status: errors.length > 0 && aggregatedCount === 0 ? 500 : 200,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      }
     );
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Unknown error';

@@ -50,8 +50,8 @@ const AlarmSettingsModal: React.FC<AlarmSettingsModalProps> = ({
   // Load current settings when modal opens
   useEffect(() => {
     if (open && tag) {
-      setHighSetpoint(tag.highSetpoint?.toString() || '');
-      setLowSetpoint(tag.lowSetpoint?.toString() || '');
+      setHighSetpoint(tag.highSetpoint != null ? tag.highSetpoint.toString() : '');
+      setLowSetpoint(tag.lowSetpoint != null ? tag.lowSetpoint.toString() : '');
       setAlarmEnabled(tag.alarmEnabled ?? true);
       
       // Load emails from database
@@ -124,8 +124,8 @@ const AlarmSettingsModal: React.FC<AlarmSettingsModalProps> = ({
     
     try {
       const settings: AlarmSettings = {
-        highSetpoint: highSetpoint ? parseFloat(highSetpoint) : undefined,
-        lowSetpoint: lowSetpoint ? parseFloat(lowSetpoint) : undefined,
+        highSetpoint: highSetpoint.trim() !== '' && !Number.isNaN(parseFloat(highSetpoint)) ? parseFloat(highSetpoint) : undefined,
+        lowSetpoint: lowSetpoint.trim() !== '' && !Number.isNaN(parseFloat(lowSetpoint)) ? parseFloat(lowSetpoint) : undefined,
         alarmEnabled,
         alarmEmails: emails,
       };
@@ -135,8 +135,8 @@ const AlarmSettingsModal: React.FC<AlarmSettingsModalProps> = ({
         const { error } = await supabase
           .from('tag_config')
           .update({
-            high_setpoint: settings.highSetpoint || null,
-            low_setpoint: settings.lowSetpoint || null,
+            high_setpoint: settings.highSetpoint ?? null,
+            low_setpoint: settings.lowSetpoint ?? null,
             alarm_enabled: settings.alarmEnabled,
           })
           .eq('id', tag.dbId);
@@ -229,7 +229,7 @@ const AlarmSettingsModal: React.FC<AlarmSettingsModalProps> = ({
                 disabled={!alarmEnabled}
               />
               <p className="text-xs text-muted-foreground">
-                Alarm if value &gt; {highSetpoint || '?'} {tag.unit}
+                Alarm if value &gt; {highSetpoint !== '' ? highSetpoint : '?'} {tag.unit}
               </p>
             </div>
 
@@ -249,7 +249,7 @@ const AlarmSettingsModal: React.FC<AlarmSettingsModalProps> = ({
                 disabled={!alarmEnabled}
               />
               <p className="text-xs text-muted-foreground">
-                Alarm if value &lt; {lowSetpoint || '?'} {tag.unit}
+                Alarm if value &lt; {lowSetpoint !== '' ? lowSetpoint : '?'} {tag.unit}
               </p>
             </div>
           </div>

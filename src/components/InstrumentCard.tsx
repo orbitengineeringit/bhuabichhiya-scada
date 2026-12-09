@@ -17,9 +17,28 @@ import WtpPump from './instruments/WtpPump';
 import AlarmSettingsModal, { AlarmSettings } from './AlarmSettingsModal';
 import SensorTrendModal from './SensorTrendModal';
 import { Button } from '@/components/ui/button';
-import { Bell, TrendingUp, Wifi, WifiOff, CircleSlash } from 'lucide-react';
+import { Bell, TrendingUp, Wifi, WifiOff, CircleSlash, AlertTriangle } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useTagConnection } from '@/hooks/useTagConnection';
+
+const formatLastTimestamp = (date: Date): string =>
+  new Date(date).toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+const formatRelativeAge = (date?: Date): string => {
+  if (!date) return '';
+  const secs = Math.max(0, Math.floor((Date.now() - new Date(date).getTime()) / 1000));
+  if (secs < 60) return `${secs}s ago`;
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  return `${hrs}h ago`;
+};
+
+const formatTagLastValue = (tag: TagData, sensor: BuaBicchiyaSensor): string => {
+  if (sensor.type === 'digital') return tag.value > 0.5 ? 'ON' : 'OFF';
+  const valStr = sensor.type === 'totalizer' ? tag.value.toLocaleString() : tag.value.toFixed(2);
+  return tag.unit ? `${valStr} ${tag.unit}` : valStr;
+};
 
 interface InstrumentCardProps {
   tag: TagData;
@@ -45,8 +64,11 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
   }, [tag.value]);
 
   // Single shared connection rule (see useTagConnection).
-  // 'connected' | 'inactive' | 'no-data'
+  // 'connected' | 'inactive' | 'stale' | 'no-data'
   const connection = useTagConnection(tag);
+  const showNotInstalled = Boolean(sensor.notInstalled || tag.notInstalled);
+  const isOffline = connection === 'no-data';
+  const isStale = connection === 'stale';
 
   const handleAlarmSave = useCallback((settings: AlarmSettings) => {
     updateTagAlarmSettings(section, tag.id, settings);
@@ -57,8 +79,6 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
   const isTotalizer = sensor.type === 'totalizer';
 
   const renderInstrument = () => {
-    const showNotInstalled = sensor.notInstalled || tag.notInstalled;
-    
     if (showNotInstalled && sensor.instrumentType !== 'kw') {
       return (
         <div className="flex flex-col items-center justify-center text-center gap-2 py-4">
@@ -69,12 +89,37 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
         </div>
       );
     }
+
+    if (isOffline) {
+      if (showNotInstalled) {
+        return (
+          <div className="flex flex-col items-center justify-center text-center gap-2 py-4">
+            <div className="w-10 h-10 rounded-full bg-muted/50 flex items-center justify-center">
+              <span className="text-lg">🚫</span>
+            </div>
+            <span className="text-xs font-semibold text-muted-foreground">Device Not Installed</span>
+          </div>
+        );
+      }
+
+      return (
+        <div className="flex flex-col items-center justify-center text-center gap-1.5 py-4 px-2 w-full rounded-lg bg-destructive/5 border border-destructive/20">
+          <div className="w-9 h-9 rounded-full bg-destructive/10 flex items-center justify-center">
+            <WifiOff className="w-4 h-4 text-destructive" />
+          </div>
+          <span className="text-xs font-semibold text-destructive">Offline / No Signal</span>
+          <span className="text-[10px] text-muted-foreground font-mono">
+            {tag.lastDataTime
+              ? `Last: ${formatTagLastValue(tag, sensor)} at ${formatLastTimestamp(tag.lastDataTime)}`
+              : 'Awaiting telemetry'}
+          </span>
+        </div>
+      );
+    }
     
     switch (sensor.instrumentType) {
       case 'pt':
-        const isPt5 = tag.id === 'WTP-PT5';
-        const ptSize = isPt5 ? 160 : 130;
-        return <PtGauge value={tag.value} min={tag.min} max={tag.max} unit={tag.unit} label={tag.label} size={ptSize} variant={isPt5 ? 'cwph' : 'default'} />;
+        return <PtGauge value={tag.value} min={tag.min} max={tag.max} unit={tag.unit} label={tag.label} size={130} />;
       case 'lt':
         if (section === 'oht') {
           return <OhtLevelTank value={tag.value} min={tag.min} max={tag.max} unit={tag.unit} />;
@@ -114,7 +159,7 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
         return <TurbidityAnalyzer value={tag.value} max={tag.max} unit={tag.unit} />;
       case 'chlorine':
         return <ChlorineAnalyzer value={tag.value} max={tag.max} unit={tag.unit} />;
-      case 'fcv':
+      case 'fcv': {
         const fcvOpen = tag.value > 1;
         return (
           <div className="text-center w-full flex flex-col items-center">
@@ -148,6 +193,7 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
             <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">FCV Position</span>
           </div>
         );
+      }
       default:
         return (
           <div className="flex items-baseline gap-2">
@@ -161,7 +207,7 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
   };
 
   const getHealthBadge = () => {
-    // 3-state badge so operators can tell ON, OFF, and ZERO instantly.
+    // 4-state badge so operators can tell ON, ZERO, STALE, and OFF instantly.
     let label: string;
     let className: string;
     if (connection === 'connected') {
@@ -170,6 +216,9 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
     } else if (connection === 'inactive') {
       label = 'ZERO';
       className = 'bg-sky-500/15 text-sky-500 border border-sky-500/30';
+    } else if (connection === 'stale') {
+      label = 'STALE';
+      className = 'bg-amber-500/15 text-amber-500 border border-amber-500/30';
     } else {
       label = 'OFF';
       className = 'bg-destructive/15 text-destructive border border-destructive/30 animate-pulse';
@@ -184,13 +233,37 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
   const ConnIcon: React.FC<{ className?: string }> = ({ className }) => {
     if (connection === 'connected') return <Wifi className={`${className} text-success`} />;
     if (connection === 'inactive') return <CircleSlash className={`${className} text-sky-500`} />;
+    if (connection === 'stale') return <AlertTriangle className={`${className} text-amber-500`} />;
     return <WifiOff className={`${className} text-destructive animate-pulse`} />;
+  };
+
+  const cardBorderClass =
+    connection === 'no-data'
+      ? 'border-destructive/50'
+      : connection === 'stale'
+        ? 'border-amber-500/50'
+        : connection === 'inactive'
+          ? 'border-sky-500/30'
+          : '';
+
+  const renderFooterTimestamp = () => {
+    const timeText = tag.lastDataTime ? formatLastTimestamp(tag.lastDataTime) : tag.timestamp.toLocaleTimeString();
+    const age = isStale ? formatRelativeAge(tag.lastDataTime) : '';
+    return (
+      <div className="flex items-center gap-1 mt-1">
+        {connection === 'connected' && <div className="w-1.5 h-1.5 rounded-full bg-success pulse-live shrink-0" />}
+        {connection === 'stale' && <div className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />}
+        <span className={`text-[9px] sm:text-[10px] font-mono truncate ${isStale ? 'text-amber-500' : 'text-muted-foreground'}`}>
+          {isStale && age ? `${age} · ${timeText}` : isOffline && !tag.lastDataTime ? 'No signal' : timeText}
+        </span>
+      </div>
+    );
   };
 
   if (isDigital) {
     return (
       <div
-        className={`premium-card rounded-xl p-3 sm:p-4 relative overflow-visible opacity-0 animate-fade-in flex flex-col h-full ${connection === 'no-data' ? 'border-destructive/50' : ''} ${connection === 'inactive' ? 'border-sky-500/30' : ''}`}
+        className={`premium-card rounded-xl p-3 sm:p-4 relative overflow-visible opacity-0 animate-fade-in flex flex-col h-full ${cardBorderClass}`}
         style={{ animationDelay: `${index * 40}ms` }}
       >
         <div className="relative z-10 flex flex-col flex-1">
@@ -204,10 +277,7 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
           <div className="flex-1 flex items-center justify-center">
             {renderInstrument()}
           </div>
-          <div className="flex items-center gap-1 mt-1">
-            {connection === 'connected' && <div className="w-1.5 h-1.5 rounded-full bg-success pulse-live shrink-0" />}
-            <span className="text-[9px] sm:text-[10px] text-muted-foreground font-mono truncate">{tag.timestamp.toLocaleTimeString()}</span>
-          </div>
+          {renderFooterTimestamp()}
         </div>
       </div>
     );
@@ -220,8 +290,7 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
           premium-card rounded-xl p-2 sm:p-3 relative overflow-visible cursor-pointer
           opacity-0 animate-fade-in
           flex flex-col h-full
-          ${connection === 'no-data' ? 'border-destructive/50' : ''}
-          ${connection === 'inactive' ? 'border-sky-500/30' : ''}
+          ${cardBorderClass}
         `}
         style={{ animationDelay: `${index * 40}ms` }}
         onClick={() => setShowTrends(true)}
@@ -264,22 +333,19 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
             {(tag.highSetpoint !== undefined || tag.lowSetpoint !== undefined) && (
               <div className="flex gap-0.5 sm:gap-1 text-xs mt-1">
                 {tag.highSetpoint !== undefined && (
-                  <span className={`px-1 sm:px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-mono ${tag.value > tag.highSetpoint ? 'bg-destructive/20 text-destructive' : 'bg-secondary text-muted-foreground'}`}>
+                  <span className={`px-1 sm:px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-mono ${!isOffline && tag.value > tag.highSetpoint ? 'bg-destructive/20 text-destructive' : 'bg-secondary text-muted-foreground'}`}>
                     H:{tag.highSetpoint}
                   </span>
                 )}
                 {tag.lowSetpoint !== undefined && (
-                  <span className={`px-1 sm:px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-mono ${tag.value < tag.lowSetpoint ? 'bg-warning/20 text-warning' : 'bg-secondary text-muted-foreground'}`}>
+                  <span className={`px-1 sm:px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-mono ${!isOffline && tag.value < tag.lowSetpoint ? 'bg-warning/20 text-warning' : 'bg-secondary text-muted-foreground'}`}>
                     L:{tag.lowSetpoint}
                   </span>
                 )}
               </div>
             )}
 
-            <div className="flex items-center gap-1 mt-1">
-              {connection === 'connected' && <div className="w-1.5 h-1.5 rounded-full bg-success pulse-live shrink-0" />}
-              <span className="text-[9px] sm:text-[10px] text-muted-foreground font-mono truncate">{tag.timestamp.toLocaleTimeString()}</span>
-            </div>
+            {renderFooterTimestamp()}
           </div>
         </div>
       </div>
@@ -291,7 +357,7 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
       {showTrends && (
         <SensorTrendModal open={showTrends} onOpenChange={setShowTrends}
           tagId={tag.id} label={tag.label} unit={tag.unit} section={section}
-          highSetpoint={tag.highSetpoint} lowSetpoint={tag.lowSetpoint} currentValue={tag.value} />
+          highSetpoint={tag.highSetpoint} lowSetpoint={tag.lowSetpoint} currentValue={isOffline ? undefined : tag.value} />
       )}
     </>
   );
@@ -299,13 +365,17 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
   return (
     prev.tag.value === next.tag.value &&
     prev.tag.timestamp === next.tag.timestamp &&
+    prev.tag.lastDataTime === next.tag.lastDataTime &&
     prev.tag.highSetpoint === next.tag.highSetpoint &&
     prev.tag.lowSetpoint === next.tag.lowSetpoint &&
     prev.tag.alarmEnabled === next.tag.alarmEnabled &&
     prev.tag.status === next.tag.status &&
+    prev.tag.notInstalled === next.tag.notInstalled &&
     prev.sensor.id === next.sensor.id &&
+    prev.sensor.notInstalled === next.sensor.notInstalled &&
     prev.section === next.section &&
-    prev.index === next.index
+    prev.index === next.index &&
+    prev.pumpComponent === next.pumpComponent
   );
 });
 

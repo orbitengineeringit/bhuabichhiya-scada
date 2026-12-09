@@ -1,6 +1,7 @@
-import React, { memo, useId, useMemo } from 'react';
+import React, { memo, useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useScada } from '@/contexts/ScadaContext';
+import { getTagConnection } from '@/hooks/useTagConnection';
 import { BarChart3, Droplets, Gauge, Activity, TrendingUp, Waves } from 'lucide-react';
 
 /**
@@ -16,54 +17,54 @@ const TANK_COLORS = [
   'hsl(142, 71%, 45%)',  // OHT-3 success
 ];
 
-const TANK_BG_COLORS = [
-  'hsl(199, 89%, 48%, 0.12)',
-  'hsl(38, 92%, 50%, 0.12)',
-  'hsl(142, 71%, 45%, 0.12)',
-];
-
 interface TankData {
   label: string;
   level: number;
   flow: number;
   pressure: number;
+  ltOnline: boolean;
+  flowOnline: boolean;
+  online: boolean;
 }
 
 const TankLevelBars: React.FC<{ tanks: TankData[] }> = memo(({ tanks }) => {
-  const maxLevel = Math.max(...tanks.map(t => t.level), 1);
+  const onlineLevels = tanks.filter(t => t.ltOnline).map(t => t.level);
+  const maxLevel = Math.max(...onlineLevels, 1);
 
   return (
     <div className="flex items-end gap-3 h-28 px-2">
       {tanks.map((tank, i) => {
-        const heightPct = (tank.level / maxLevel) * 100;
+        const heightPct = tank.ltOnline ? (tank.level / maxLevel) * 100 : 0;
         return (
           <div key={i} className="flex-1 flex flex-col items-center gap-1.5 group relative">
             <span className="text-[10px] font-mono font-bold text-foreground tabular-nums opacity-0 group-hover:opacity-100 transition-opacity">
-              {tank.level.toFixed(1)}
+              {tank.ltOnline ? `${tank.level.toFixed(1)}%` : '--'}
             </span>
             <div className="w-full flex-1 relative rounded-t-md overflow-hidden bg-muted/30">
               <div
                 className="absolute bottom-0 left-0 right-0 rounded-t-md transition-all duration-700 ease-out"
                 style={{
-                  height: `${Math.max(heightPct, 4)}%`,
+                  height: `${tank.ltOnline ? Math.max(heightPct, 4) : 0}%`,
                   backgroundColor: TANK_COLORS[i],
-                  boxShadow: `0 0 8px ${TANK_COLORS[i]}40`,
-                  animation: `barGrow 0.8s ease-out ${i * 0.1}s both`,
+                  boxShadow: tank.ltOnline ? `0 0 8px ${TANK_COLORS[i]}40` : 'none',
+                  animation: tank.ltOnline ? `barGrow 0.8s ease-out ${i * 0.1}s both` : undefined,
                 }}
               />
-              <div
-                className="absolute left-0 right-0 h-1"
-                style={{
-                  bottom: `${Math.max(heightPct, 4)}%`,
-                  background: `linear-gradient(180deg, ${TANK_COLORS[i]}60, transparent)`,
-                }}
-              />
+              {tank.ltOnline && (
+                <div
+                  className="absolute left-0 right-0 h-1"
+                  style={{
+                    bottom: `${Math.max(heightPct, 4)}%`,
+                    background: `linear-gradient(180deg, ${TANK_COLORS[i]}60, transparent)`,
+                  }}
+                />
+              )}
             </div>
             <span className="text-[9px] font-bold text-muted-foreground uppercase tracking-wider">
               {tank.label}
             </span>
             <div className="absolute -top-12 left-1/2 -translate-x-1/2 bg-popover text-popover-foreground text-[10px] px-2.5 py-1.5 rounded-lg shadow-lg opacity-0 group-hover:opacity-100 pointer-events-none whitespace-nowrap z-20 border border-border backdrop-blur-sm transition-opacity duration-200">
-              {tank.level.toFixed(2)} m
+              {tank.ltOnline ? `${tank.level.toFixed(1)}%` : 'Offline (--)'}
             </div>
           </div>
         );
@@ -74,7 +75,8 @@ const TankLevelBars: React.FC<{ tanks: TankData[] }> = memo(({ tanks }) => {
 TankLevelBars.displayName = 'TankLevelBars';
 
 const FlowDonut: React.FC<{ tanks: TankData[] }> = memo(({ tanks }) => {
-  const totalFlow = tanks.reduce((s, t) => s + t.flow, 0);
+  const anyFlowOnline = tanks.some(t => t.flowOnline);
+  const totalFlow = tanks.reduce((s, t) => s + (t.flowOnline ? t.flow : 0), 0);
   const size = 100;
   const cx = size / 2;
   const cy = size / 2;
@@ -83,11 +85,12 @@ const FlowDonut: React.FC<{ tanks: TankData[] }> = memo(({ tanks }) => {
 
   let accumulated = 0;
   const segments = tanks.map((tank, i) => {
-    const pct = totalFlow > 0 ? tank.flow / totalFlow : 0;
+    const val = tank.flowOnline ? tank.flow : 0;
+    const pct = totalFlow > 0 ? val / totalFlow : 0;
     const dashLength = pct * circumference;
     const offset = accumulated * circumference;
     accumulated += pct;
-    return { dashLength, offset, color: TANK_COLORS[i], label: tank.label, flow: tank.flow, pct };
+    return { dashLength, offset, color: TANK_COLORS[i], label: tank.label, flow: val, flowOnline: tank.flowOnline, pct };
   });
 
   return (
@@ -111,7 +114,7 @@ const FlowDonut: React.FC<{ tanks: TankData[] }> = memo(({ tanks }) => {
           </circle>
         ))}
         <text x={cx} y={cy - 4} textAnchor="middle" dominantBaseline="central" className="fill-foreground font-mono font-bold" style={{ fontSize: '14px' }}>
-          {totalFlow.toFixed(1)}
+          {anyFlowOnline ? totalFlow.toFixed(1) : '--'}
         </text>
         <text x={cx} y={cy + 10} textAnchor="middle" dominantBaseline="central" className="fill-muted-foreground" style={{ fontSize: '8px' }}>
           m³/hr
@@ -122,7 +125,9 @@ const FlowDonut: React.FC<{ tanks: TankData[] }> = memo(({ tanks }) => {
           <div key={i} className="flex items-center gap-1.5">
             <div className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: seg.color }} />
             <span className="text-[10px] text-muted-foreground font-medium">{seg.label}</span>
-            <span className="text-[10px] font-mono font-bold text-foreground ml-auto tabular-nums">{seg.flow.toFixed(1)}</span>
+            <span className="text-[10px] font-mono font-bold text-foreground ml-auto tabular-nums">
+              {seg.flowOnline ? seg.flow.toFixed(1) : '--'}
+            </span>
           </div>
         ))}
       </div>
@@ -133,23 +138,41 @@ FlowDonut.displayName = 'FlowDonut';
 
 const OhtAnalyticsCard: React.FC = memo(() => {
   const { ohtTags } = useScada();
+  const [tick, setTick] = useState(0);
 
-  const tankData: TankData[] = useMemo(() => {
-    return Array.from({ length: 3 }, (_, i) => {
-      const prefix = `OHT${i + 1}`;
-      const findVal = (key: string) => ohtTags.find(t => t.id === `${prefix}-${key}`)?.value ?? 0;
-      return {
-        label: `#${i + 1}`,
-        level: findVal('LT'),
-        flow: findVal('Flow'),
-        pressure: findVal('PT'),
-      };
-    });
-  }, [ohtTags]);
+  useEffect(() => {
+    const id = setInterval(() => setTick(t => (t + 1) % 1_000_000), 1000);
+    return () => clearInterval(id);
+  }, []);
 
-  const totalFlow = tankData.reduce((s, t) => s + t.flow, 0);
-  const avgLevel = tankData.reduce((s, t) => s + t.level, 0) / 3;
-  const activeTanks = tankData.filter(t => t.flow > 0 || t.level > 0).length;
+  const tankData: TankData[] = Array.from({ length: 3 }, (_, i) => {
+    const prefix = `OHT${i + 1}`;
+    const ltTag = ohtTags.find(t => t.id === `${prefix}-LT`);
+    const flowTag = ohtTags.find(t => t.id === `${prefix}-Flow-IN`);
+    const ptTag = ohtTags.find(t => t.id === `${prefix}-PT`);
+
+    const ltOnline = getTagConnection(ltTag) !== 'no-data';
+    const flowOnline = getTagConnection(flowTag) !== 'no-data';
+    const ptOnline = getTagConnection(ptTag) !== 'no-data';
+
+    return {
+      label: `#${i + 1}`,
+      level: ltOnline && ltTag ? ltTag.value : 0,
+      flow: flowOnline && flowTag ? flowTag.value : 0,
+      pressure: ptOnline && ptTag ? ptTag.value : 0,
+      ltOnline,
+      flowOnline,
+      online: ltOnline || flowOnline || ptOnline,
+    };
+  });
+
+  const anyFlowOnline = tankData.some(t => t.flowOnline);
+  const onlineLevelTanks = tankData.filter(t => t.ltOnline);
+  const totalFlow = tankData.reduce((s, t) => s + (t.flowOnline ? t.flow : 0), 0);
+  const avgLevel = onlineLevelTanks.length > 0
+    ? onlineLevelTanks.reduce((s, t) => s + t.level, 0) / onlineLevelTanks.length
+    : null;
+  const activeTanks = tankData.filter(t => t.online).length;
 
   return (
     <Card className="opacity-0 animate-fade-in relative overflow-hidden border-success/20" style={{ animationDelay: '350ms' }}>
@@ -171,8 +194,8 @@ const OhtAnalyticsCard: React.FC = memo(() => {
           <div className="grid grid-cols-3 gap-4">
             {[
               { label: 'Active Tanks', value: `${activeTanks}/3`, icon: Activity, color: 'success', active: activeTanks > 0 },
-              { label: 'Total Flow', value: `${totalFlow.toFixed(1)}`, unit: 'm³/hr', icon: Waves, color: 'primary', active: totalFlow > 0 },
-              { label: 'Avg Level', value: `${avgLevel.toFixed(1)}`, unit: 'm', icon: Gauge, color: 'accent', active: avgLevel > 0 },
+              { label: 'Total Flow', value: anyFlowOnline ? totalFlow.toFixed(1) : '--', unit: 'm³/hr', icon: Waves, color: 'primary', active: anyFlowOnline && totalFlow > 0 },
+              { label: 'Avg Level', value: avgLevel !== null ? avgLevel.toFixed(1) : '--', unit: '%', icon: Gauge, color: 'accent', active: avgLevel !== null && avgLevel > 0 },
             ].map((kpi, i) => (
               <div key={i} className={`rounded-2xl p-4 text-center relative overflow-hidden border-2 transition-colors ${
                 kpi.active 
@@ -206,7 +229,9 @@ const OhtAnalyticsCard: React.FC = memo(() => {
                   <Droplets className="h-3.5 w-3.5 text-accent" />
                 </div>
                 Levels
-                <span className="ml-auto px-2 py-0.5 rounded-full bg-accent/10 text-[10px] font-mono text-accent font-bold">{avgLevel.toFixed(1)} m avg</span>
+                <span className="ml-auto px-2 py-0.5 rounded-full bg-accent/10 text-[10px] font-mono text-accent font-bold">
+                  {avgLevel !== null ? `${avgLevel.toFixed(1)}% avg` : '-- avg'}
+                </span>
               </div>
               <TankLevelBars tanks={tankData} />
             </div>

@@ -1,10 +1,32 @@
-import React, { memo, useMemo, useId } from 'react';
+import React, { memo, useEffect, useId, useMemo, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Clock, Play, BarChart3, Zap, TrendingUp, Timer, Activity, Gauge, Power } from 'lucide-react';
+import { Clock, Play, BarChart3, Zap, TrendingUp, Timer, Activity, Power } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
-import { logError } from '@/lib/errorLogger';
+import { useScada } from '@/contexts/ScadaContext';
+import { getTagConnection } from '@/hooks/useTagConnection';
+
+const IST_DATE_FMT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Kolkata',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+const toIstDateStr = (d: Date): string => IST_DATE_FMT.format(d);
+const getIstElapsedSeconds = (d: Date): number => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+    hourCycle: 'h23',
+  }).formatToParts(d);
+  const h = Number(parts.find(p => p.type === 'hour')?.value ?? 0);
+  const m = Number(parts.find(p => p.type === 'minute')?.value ?? 0);
+  const s = Number(parts.find(p => p.type === 'second')?.value ?? 0);
+  return h * 3600 + m * 60 + s;
+};
 
 interface PumpAnalyticsData {
   pump_id: string;
@@ -150,14 +172,21 @@ TrendWaveChart.displayName = 'TrendWaveChart';
 
 const PumpAnalyticsCard: React.FC<PumpAnalyticsCardProps> = memo(({ section, pumpIds }) => {
   const pumpIdsKey = pumpIds.join(',');
+  const { intakeTags, wtpTags } = useScada();
+  const sectionTags = section === 'intake' ? intakeTags : wtpTags;
+  const [, setTick] = useState(0);
+
+  useEffect(() => {
+    const id = setInterval(() => setTick(t => (t + 1) % 1_000_000), 1000);
+    return () => clearInterval(id);
+  }, []);
 
   const { data: queryData, isLoading } = useQuery({
     queryKey: ['pump-analytics', section, pumpIdsKey],
     queryFn: async () => {
-      const today = new Date().toISOString().split('T')[0];
-      const weekAgo = new Date();
-      weekAgo.setDate(weekAgo.getDate() - 6);
-      const weekAgoStr = weekAgo.toISOString().split('T')[0];
+      const today = toIstDateStr(new Date());
+      const todayNoonIst = new Date(`${today}T12:00:00+05:30`);
+      const weekAgoStr = toIstDateStr(new Date(todayNoonIst.getTime() - 6 * 86_400_000));
 
       const { data, error } = await supabase
         .from('pump_analytics')
@@ -217,16 +246,17 @@ const PumpAnalyticsCard: React.FC<PumpAnalyticsCardProps> = memo(({ section, pum
               const totalRuntime = data?.total_runtime_seconds || 0;
               const totalStarts = data?.total_start_count || 0;
               const avgRuntimePerStart = startCount > 0 ? runtimeSec / startCount : 0;
-              const elapsedSec = new Date().getHours() * 3600 + new Date().getMinutes() * 60 || 1;
-              const availabilityPct = runtimeSec > 0 ? Math.min((runtimeSec / elapsedSec) * 100, 100) : 0;
+              const elapsedSec = getIstElapsedSeconds(new Date());
+              const availabilityPct = elapsedSec >= 60 && runtimeSec > 0 ? Math.min((runtimeSec / elapsedSec) * 100, 100) : 0;
               const lastChange = data?.last_state_change ? new Date(data.last_state_change) : null;
               const stateDuration = lastChange ? Date.now() - lastChange.getTime() : 0;
               const trendData = pumpHistory.map(h => h.runtime_seconds);
-              const trendLabels = pumpHistory.map(h => {
-                const d = new Date(h.date);
-                return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
-              });
-              const isRunning = !!data?.current_state;
+              const trendLabels = pumpHistory.map(h =>
+                new Date(`${h.date}T00:00:00+05:30`).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short' })
+              );
+              const liveTag = sectionTags.find(t => t.id === pumpId);
+              const isLiveOnline = getTagConnection(liveTag) !== 'no-data';
+              const isRunning = isLiveOnline ? (liveTag ? liveTag.value > 0.5 : !!data?.current_state) : false;
               const pumpDisplayName = pumpId.replace('INT-', '').replace('WTP-', '');
 
               return (
@@ -254,7 +284,12 @@ const PumpAnalyticsCard: React.FC<PumpAnalyticsCardProps> = memo(({ section, pum
                       </div>
                       <div>
                         <span className="text-base font-bold text-foreground">{pumpDisplayName}</span>
-                        {lastChange && (
+                        {!isLiveOnline ? (
+                          <div className="flex items-center gap-1 text-xs text-muted-foreground mt-0.5">
+                            <Timer className="h-3 w-3" />
+                            Offline / No telemetry
+                          </div>
+                        ) : lastChange && (
                           <div className="flex items-center gap-1 text-xs text-muted-foreground mt-0.5">
                             <Timer className="h-3 w-3" />
                             {isRunning ? 'Running' : 'Stopped'} for {formatDuration(stateDuration)}
@@ -267,11 +302,13 @@ const PumpAnalyticsCard: React.FC<PumpAnalyticsCardProps> = memo(({ section, pum
                         <Activity className="h-4 w-4 text-green-500 animate-pulse" />
                       )}
                       <span className={`text-xs px-3 py-1.5 rounded-full font-bold tracking-wide ${
-                        isRunning
-                          ? 'bg-green-500/15 text-green-500 ring-1 ring-green-500/30 shadow-sm'
-                          : 'bg-destructive/12 text-destructive ring-1 ring-destructive/20'
+                        !isLiveOnline
+                          ? 'bg-muted text-muted-foreground ring-1 ring-border/50'
+                          : isRunning
+                            ? 'bg-green-500/15 text-green-500 ring-1 ring-green-500/30 shadow-sm'
+                            : 'bg-destructive/12 text-destructive ring-1 ring-destructive/20'
                       }`}>
-                        {isRunning ? '● RUNNING' : '○ STOPPED'}
+                        {!isLiveOnline ? '○ OFFLINE' : isRunning ? '● RUNNING' : '○ STOPPED'}
                       </span>
                     </div>
                   </div>

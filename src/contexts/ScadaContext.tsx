@@ -92,7 +92,7 @@ const sensorToTag = (sensor: BuaBicchiyaSensor): TagData => ({
   mqttKey: sensor.mqttKey,
   value: 0,
   timestamp: new Date(),
-  isActive: true,
+  isActive: !sensor.notInstalled,
   status: 'unknown' as const,
   section: sensor.section,
   subsection: sensor.subsection,
@@ -125,7 +125,7 @@ export const ScadaProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         const allSensors = [...INTAKE_SENSORS, ...ALL_OHT_SENSORS, ...WTP_SENSORS];
 
         const existingSet = new Set((tagConfigsInitial || []).map(c => `${c.section}-${c.tag_id}`));
-        const missingSensors = allSensors.filter(s => !existingSet.has(`${s.section}-${s.id}`));
+        const missingSensors = allSensors.filter(s => !s.notInstalled && !existingSet.has(`${s.section}-${s.id}`));
 
         let tagConfigs = tagConfigsInitial || [];
 
@@ -157,8 +157,8 @@ export const ScadaProvider: React.FC<{ children: ReactNode }> = ({ children }) =
             return {
               ...tag,
               dbId: config?.id,
-              highSetpoint: config?.high_setpoint ? Number(config.high_setpoint) : undefined,
-              lowSetpoint: config?.low_setpoint ? Number(config.low_setpoint) : undefined,
+              highSetpoint: config?.high_setpoint != null ? Number(config.high_setpoint) : undefined,
+              lowSetpoint: config?.low_setpoint != null ? Number(config.low_setpoint) : undefined,
               alarmEmails: [],
               alarmEnabled: config?.alarm_enabled ?? false,
             };
@@ -195,7 +195,7 @@ export const ScadaProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const tag = tags.find(t => t.id === tagId);
     if (!tag) return;
     if (tag.dbId) {
-      await supabase.from('tag_config').update({ high_setpoint: high || null, low_setpoint: low || null }).eq('id', tag.dbId);
+      await supabase.from('tag_config').update({ high_setpoint: high ?? null, low_setpoint: low ?? null }).eq('id', tag.dbId);
     }
     setter(prev => prev.map(t => t.id === tagId ? { ...t, highSetpoint: high, lowSetpoint: low } : t));
   }, [intakeTags, ohtTags, wtpTags]);
@@ -209,7 +209,7 @@ export const ScadaProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   }, []);
 
   const getActiveTagCount = useCallback(() => {
-    return [...intakeTags, ...ohtTags, ...wtpTags].filter(t => t.isActive).length;
+    return [...intakeTags, ...ohtTags, ...wtpTags].filter(t => !t.notInstalled && t.isActive).length;
   }, [intakeTags, ohtTags, wtpTags]);
 
   return (

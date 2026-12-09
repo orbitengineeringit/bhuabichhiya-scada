@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -7,7 +7,8 @@ import {
   Database, Clock, Wifi, Code2, FileText, History, Satellite,
 } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
-import { useScada } from '@/contexts/ScadaContext';
+import { useScada, TagData } from '@/contexts/ScadaContext';
+import { getTagConnection } from '@/hooks/useTagConnection';
 import { toast } from 'sonner';
 
 interface SyncLog {
@@ -15,14 +16,20 @@ interface SyncLog {
   endpoint: string;
   response_status: number | null;
   response_body: string | null;
-  request_payload: any;
+  request_payload: unknown;
   success: boolean;
   error_message: string | null;
   duration_ms: number | null;
   triggered_at: string;
 }
 
-type ParamRow = { param: string; value: string; unit?: string; sensorId: string };
+type ParamRow = {
+  param: string;
+  value: string;
+  unit?: string;
+  sensorId: string;
+  state: 'live' | 'stale' | 'offline' | 'not-installed';
+};
 
 const VENDOR_KEY = 'UADDORESREG022';
 
@@ -39,10 +46,11 @@ const GisSyncStatus = () => {
   const [busy, setBusy] = useState(false);
   const [logs, setLogs] = useState<SyncLog[]>([]);
   const [logsLoaded, setLogsLoaded] = useState(false);
-  const [lastPayload, setLastPayload] = useState<any>(null);
-  const [lastResponse, setLastResponse] = useState<any>(null);
+  const [lastPayload, setLastPayload] = useState<unknown>(null);
+  const [lastResponse, setLastResponse] = useState<{ status?: number | null; duration_ms?: number | null; response?: string | null } | null>(null);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
   const [showJson, setShowJson] = useState(false);
+  const [, setTick] = useState(0);
   const { intakeTags, ohtTags, wtpTags } = useScada();
 
   const readLocal = () => {
@@ -70,7 +78,12 @@ const GisSyncStatus = () => {
     const onUpd = () => { readLocal(); fetchLogs(); };
     window.addEventListener('gis-sync-updated', onUpd);
     const id = setInterval(fetchLogs, 10_000);
-    return () => { window.removeEventListener('gis-sync-updated', onUpd); clearInterval(id); };
+    const tickId = setInterval(() => setTick(t => (t + 1) % 1_000_000), 1000);
+    return () => {
+      window.removeEventListener('gis-sync-updated', onUpd);
+      clearInterval(id);
+      clearInterval(tickId);
+    };
   }, [open]);
 
   const triggerSync = async () => {
@@ -78,49 +91,77 @@ const GisSyncStatus = () => {
     try {
       const { data, error } = await supabase.functions.invoke('gis-sync');
       if (error) throw error;
-      const proof = (data as any)?.proof;
-      const ok = (data as any)?.success;
+      const res = data as { proof?: { status?: number | null; duration_ms?: number | null; response?: string | null }; success?: boolean; request_payload?: unknown } | null;
+      const proof = res?.proof;
+      const ok = res?.success;
       if (ok) toast.success(`GIS sync OK (HTTP ${proof?.status})`);
       else toast.error(`GIS sync failed: HTTP ${proof?.status ?? 'n/a'}`);
-      localStorage.setItem('gov_last_payload', JSON.stringify((data as any).request_payload ?? null));
+      localStorage.setItem('gov_last_payload', JSON.stringify(res?.request_payload ?? null));
       localStorage.setItem('gov_last_response', JSON.stringify(proof ?? null));
       localStorage.setItem('gov_last_sync_at', new Date().toISOString());
       readLocal();
       fetchLogs();
-    } catch (e: any) {
-      toast.error(`Sync error: ${e?.message || e}`);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      toast.error(`Sync error: ${msg}`);
     } finally { setBusy(false); }
   };
 
-  const live = useMemo(() => {
-    const get = (arr: any[], id: string) => arr.find(t => t.id === id)?.value;
-    const f = (n: number | undefined, d = 2) => (n == null || isNaN(Number(n)) ? '—' : Number(n).toFixed(d));
-    const mld = (m3hr: number | undefined) => (m3hr == null ? '—' : (Number(m3hr) * 0.024).toFixed(3));
+  const live = (() => {
+    const f = (n: number, d = 2) => (Number.isNaN(Number(n)) ? '—' : Number(n).toFixed(d));
+    const mld = (m3hr: number) => (Number(m3hr) * 0.024).toFixed(3);
+
+    const buildRow = (
+      arr: TagData[],
+      id: string,
+      param: string,
+      decimals = 2,
+      unitOverride?: string,
+      includeMld = false
+    ): ParamRow => {
+      const tag = arr.find(t => t.id === id);
+      if (!tag || tag.notInstalled) {
+        return { param, value: 'Not Installed', unit: '', sensorId: id, state: 'not-installed' };
+      }
+      const conn = getTagConnection(tag);
+      if (conn === 'no-data') {
+        return { param, value: 'Offline', unit: '', sensorId: id, state: 'offline' };
+      }
+      const baseUnit = unitOverride ?? tag.unit;
+      const unit = includeMld ? `${baseUnit} (${mld(tag.value)} MLD)` : baseUnit;
+      return {
+        param,
+        value: f(tag.value, decimals),
+        unit,
+        sensorId: id,
+        state: conn === 'stale' ? 'stale' : 'live',
+      };
+    };
 
     const intake: ParamRow[] = [
-      { param: 'LT', value: f(get(intakeTags, 'INT-LT'), 2), unit: 'mtr', sensorId: 'INT-LT' },
-      { param: 'Flow', value: f(get(intakeTags, 'INT-Flow'), 3), unit: `m³/hr (${mld(get(intakeTags, 'INT-Flow'))} MLD)`, sensorId: 'INT-Flow' },
-      { param: 'Pressure 1', value: f(get(intakeTags, 'INT-PT1'), 3), unit: 'Bar', sensorId: 'INT-PT1' },
+      buildRow(intakeTags, 'INT-LT', 'LT', 2, 'mtr'),
+      buildRow(intakeTags, 'INT-Flow', 'Flow', 3, 'm³/hr', true),
+      buildRow(intakeTags, 'INT-PT1', 'Pressure 1', 3, 'Bar'),
     ];
     const wtp: ParamRow[] = [
-      { param: 'Inlet Flow', value: f(get(wtpTags, 'WTP-Flow-IN'), 3), unit: `m³/hr (${mld(get(wtpTags, 'WTP-Flow-IN'))} MLD)`, sensorId: 'WTP-Flow-IN' },
-      { param: 'Outlet Flow', value: f(get(wtpTags, 'WTP-Flow-OUT'), 3), unit: `m³/hr (${mld(get(wtpTags, 'WTP-Flow-OUT'))} MLD)`, sensorId: 'WTP-Flow-OUT' },
-      { param: 'Raw pH', value: f(get(wtpTags, 'WTP-PH-IN'), 2), unit: 'pH', sensorId: 'WTP-PH-IN' },
-      { param: 'Raw Turbidity', value: f(get(wtpTags, 'WTP-TA-IN'), 2), unit: 'NTU', sensorId: 'WTP-TA-IN' },
-      { param: 'Treated pH', value: f(get(wtpTags, 'WTP-PH'), 2), unit: 'pH', sensorId: 'WTP-PH' },
-      { param: 'Treated Turbidity', value: f(get(wtpTags, 'WTP-TA'), 2), unit: 'NTU', sensorId: 'WTP-TA' },
-      { param: 'Chlorine', value: f(get(wtpTags, 'WTP-CL'), 2), unit: 'ppm', sensorId: 'WTP-CL' },
-      { param: 'CWR Level', value: f(get(wtpTags, 'WTP-LT-CW'), 2), unit: 'm', sensorId: 'WTP-LT-CW' },
-      { param: 'Backwash Level', value: f(get(wtpTags, 'WTP-LT-BW'), 2), unit: 'm', sensorId: 'WTP-LT-BW' },
-      { param: 'Header Pressure', value: f(get(wtpTags, 'WTP-CombinedPT1'), 2), unit: 'Bar', sensorId: 'WTP-CombinedPT1' },
+      buildRow(wtpTags, 'WTP-Flow-IN', 'Inlet Flow', 3, 'm³/hr', true),
+      buildRow(wtpTags, 'WTP-Flow-OUT', 'Outlet Flow', 3, 'm³/hr', true),
+      buildRow(wtpTags, 'WTP-PH-IN', 'Raw pH', 2, 'pH'),
+      buildRow(wtpTags, 'WTP-TA-IN', 'Raw Turbidity', 2, 'NTU'),
+      buildRow(wtpTags, 'WTP-PH', 'Treated pH', 2, 'pH'),
+      buildRow(wtpTags, 'WTP-TA', 'Treated Turbidity', 2, 'NTU'),
+      buildRow(wtpTags, 'WTP-CL', 'Chlorine', 2, 'ppm'),
+      buildRow(wtpTags, 'WTP-LT-CW', 'CWR Level', 2, '%'),
+      buildRow(wtpTags, 'WTP-LT-BW', 'Backwash Level', 2, '%'),
+      buildRow(wtpTags, 'WTP-CombinedPT1', 'Header Pressure', 2, 'Bar'),
     ];
     const ohtFor = (n: 1 | 2 | 3): ParamRow[] => ([
-      { param: 'LT', value: f(get(ohtTags, `OHT${n}-LT`), 2), unit: 'm', sensorId: `OHT${n}-LT` },
-      { param: 'Flow In', value: f(get(ohtTags, `OHT${n}-Flow-IN`), 3), unit: `m³/hr (${mld(get(ohtTags, `OHT${n}-Flow-IN`))} MLD)`, sensorId: `OHT${n}-Flow-IN` },
-      { param: 'Pressure', value: f(get(ohtTags, `OHT${n}-PT`), 3), unit: 'Bar', sensorId: `OHT${n}-PT` },
+      buildRow(ohtTags, `OHT${n}-LT`, 'LT', 2, '%'),
+      buildRow(ohtTags, `OHT${n}-Flow-IN`, 'Flow In', 3, 'm³/hr', true),
+      buildRow(ohtTags, `OHT${n}-PT`, 'Pressure', 3, 'Bar'),
     ]);
     return { intake, wtp, oht1: ohtFor(1), oht2: ohtFor(2), oht3: ohtFor(3) } as Record<string, ParamRow[]>;
-  }, [intakeTags, ohtTags, wtpTags]);
+  })();
 
   const copyProof = (log: SyncLog) => {
     const text = [
@@ -315,7 +356,11 @@ const GisSyncStatus = () => {
                       : <XCircle className="h-4 w-4 text-destructive shrink-0" />}
                     <div className="min-w-0">
                       <div className="font-semibold truncate">
-                        {log.success ? 'Transmission Successful' : 'Transmission Failed'}
+                        {log.response_body === 'skipped: all stations offline'
+                          ? 'Sync Skipped (All Stations Offline)'
+                          : log.success
+                            ? 'Transmission Successful'
+                            : 'Transmission Failed'}
                       </div>
                       <div className="font-mono text-[10px] text-muted-foreground truncate">
                         {new Date(log.triggered_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })} IST · {log.duration_ms ?? '?'}ms
@@ -362,10 +407,14 @@ const StatCard = ({ label, icon, value, accent }: {
 const StationCard = ({ label, deviceId, success, unknown: unknownProp, status, duration, timeStr, rows, payload, responseText }: {
   label: string; deviceId: string; success: boolean; unknown?: boolean;
   status?: number | null; duration?: number | null; timeStr: string;
-  rows: ParamRow[]; payload: any; responseText?: string | null;
+  rows: ParamRow[]; payload: unknown; responseText?: string | null;
 }) => {
   const [showJson, setShowJson] = useState(false);
   const [showResp, setShowResp] = useState(false);
+  const installedRows = rows.filter(r => r.state !== 'not-installed');
+  const stationOffline = installedRows.length > 0 && installedRows.every(r => r.state === 'offline');
+  const stationStale = !stationOffline && installedRows.some(r => r.state === 'stale');
+
   return (
     <div className="w-[260px] sm:w-[300px] shrink-0 rounded-xl border bg-card overflow-hidden flex flex-col">
       <div className="px-3 py-2 border-b flex items-center justify-between bg-muted/30">
@@ -381,9 +430,19 @@ const StationCard = ({ label, deviceId, success, unknown: unknownProp, status, d
             </button>
           </div>
         </div>
-        <Badge className={`text-[9px] font-bold ${unknownProp ? 'bg-muted text-muted-foreground border-border' : success ? 'bg-success/15 text-success border-success/30' : 'bg-destructive/15 text-destructive border-destructive/30'}`}>
-          {unknownProp ? '…' : success ? 'SUCCESS' : 'FAILED'}
-        </Badge>
+        {stationOffline ? (
+          <Badge className="text-[9px] font-bold bg-destructive/15 text-destructive border-destructive/30">
+            OFFLINE
+          </Badge>
+        ) : stationStale ? (
+          <Badge className="text-[9px] font-bold bg-amber-500/15 text-amber-500 border-amber-500/30">
+            STALE
+          </Badge>
+        ) : (
+          <Badge className={`text-[9px] font-bold ${unknownProp ? 'bg-muted text-muted-foreground border-border' : success ? 'bg-success/15 text-success border-success/30' : 'bg-destructive/15 text-destructive border-destructive/30'}`}>
+            {unknownProp ? '…' : success ? 'SUCCESS' : 'FAILED'}
+          </Badge>
+        )}
       </div>
 
       <div className="px-3 py-2 border-b text-[10px] font-mono flex items-center justify-between gap-2 bg-background">
@@ -393,7 +452,11 @@ const StationCard = ({ label, deviceId, success, unknown: unknownProp, status, d
       </div>
 
       <div className="px-3 py-2">
-        <div className="text-[10px] font-bold tracking-wider text-muted-foreground mb-1.5">ACTIVE PARAMETERS PUSHED</div>
+        <div className="flex items-center justify-between mb-1.5">
+          <span className="text-[10px] font-bold tracking-wider text-muted-foreground">
+            {stationOffline ? 'STATION OFFLINE (SKIPPED)' : 'ACTIVE PARAMETERS PUSHED'}
+          </span>
+        </div>
         <div className="text-[10px]">
           <div className="grid grid-cols-[1fr_auto_auto] gap-x-2 gap-y-1 font-mono items-center">
             <div className="text-muted-foreground font-semibold">Param</div>
@@ -428,14 +491,36 @@ const StationCard = ({ label, deviceId, success, unknown: unknownProp, status, d
   );
 };
 
-const FragmentRow = ({ row }: { row: ParamRow }) => (
-  <>
-    <div className="font-semibold">{row.param}</div>
-    <div className="text-right">
-      <span className="inline-block px-1.5 py-0.5 rounded bg-primary/10 text-primary font-bold">
-        {row.value}{row.unit ? <span className="text-muted-foreground font-normal ml-1">{row.unit}</span> : null}
-      </span>
-    </div>
-    <div className="text-right text-muted-foreground font-mono truncate max-w-[110px]">{row.sensorId}</div>
-  </>
-);
+const FragmentRow = ({ row }: { row: ParamRow }) => {
+  const pillClass =
+    row.state === 'not-installed'
+      ? 'bg-muted text-muted-foreground font-medium'
+      : row.state === 'offline'
+        ? 'bg-destructive/10 text-destructive font-bold'
+        : row.state === 'stale'
+          ? 'bg-amber-500/15 text-amber-500 font-bold'
+          : 'bg-primary/10 text-primary font-bold';
+
+  const title =
+    row.state === 'offline'
+      ? 'Offline — will not push stale data to Garud'
+      : row.state === 'stale'
+        ? 'Stale — delayed telemetry'
+        : row.state === 'not-installed'
+          ? 'Sensor not installed at site'
+          : undefined;
+
+  return (
+    <>
+      <div className="font-semibold">{row.param}</div>
+      <div className="text-right">
+        <span title={title} className={`inline-block px-1.5 py-0.5 rounded ${pillClass}`}>
+          {row.value}
+          {row.state === 'stale' ? <span className="text-[8px] ml-1 uppercase">(Stale)</span> : null}
+          {row.unit ? <span className="text-muted-foreground font-normal ml-1">{row.unit}</span> : null}
+        </span>
+      </div>
+      <div className="text-right text-muted-foreground font-mono truncate max-w-[110px]">{row.sensorId}</div>
+    </>
+  );
+};

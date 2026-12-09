@@ -85,8 +85,8 @@ export const WTP_SENSORS: BuaBicchiyaSensor[] = [
   { id: 'WTP-PH', mqttKey: 'PH', label: 'pH Analyzer (Outlet)', unit: 'pH', min: 0, max: 14, section: 'wtp', subsection: 'outlet', type: 'analog', instrumentType: 'ph' },
   { id: 'WTP-CL', mqttKey: 'CL', label: 'Chlorine (Outlet)', unit: 'mg/L', min: 0, max: 5, section: 'wtp', subsection: 'outlet', type: 'analog', instrumentType: 'chlorine' },
   { id: 'WTP-TA', mqttKey: 'TR', label: 'Turbidity (Outlet)', unit: 'NTU', min: 0, max: 100, section: 'wtp', subsection: 'outlet', type: 'analog', instrumentType: 'turbidity' },
-  // Energy Meter (MFM) - Active
-  { id: 'WTP-KW', mqttKey: 'KW', label: 'Energy Meter (MFM)', unit: 'kW', min: 0, max: 100, section: 'wtp', type: 'analog', instrumentType: 'kw' },
+  // Energy Meter (MFM) - Not Installed
+  { id: 'WTP-KW', mqttKey: 'KW', label: 'Energy Meter (MFM)', unit: 'kW', min: 0, max: 100, section: 'wtp', type: 'analog', instrumentType: 'kw', notInstalled: true },
   // Pumps (derived from PT status — no MQTT key)
   { id: 'WTP-Pump1', mqttKey: '', label: 'HT Pump 1', unit: '', min: 0, max: 1, section: 'wtp', type: 'digital', instrumentType: 'pump', derivedFromPt: 'WTP-PT1' },
   { id: 'WTP-Pump2', mqttKey: '', label: 'HT Pump 2', unit: '', min: 0, max: 1, section: 'wtp', type: 'digital', instrumentType: 'pump', derivedFromPt: 'WTP-PT2' },
@@ -191,7 +191,60 @@ export const VALID_OHT_KEYS = [
   'TOTALIZER', 'FLOW_TOTALIZER'
 ];
 export const VALID_INTAKE_KEYS = ['PT_01', 'PT_02', 'PT_03', 'PT_COM', 'LEVEL', 'FLOW', 'TOTALIZER', 'FLOW_TOTALIZER', 'KW'];
-export const VALID_WTP_KEYS = ['CWR_LEVEL', 'BW_LEVEL', 'PT_01', 'PT_02', 'PT_03', 'CWR_PT_04', 'CWR_PT_05', 'CWR_PT_06', 'FLOW', 'FLOW_IN', 'FLOW_OUT', 'PH', 'CL', 'TR', 'RAW_PH', 'RAW_TR', 'CW_PH', 'CW_CL', 'CW_TR', 'TOTALIZER', 'FLOW_TOTALIZER', 'KW'];
+export const VALID_WTP_KEYS = [
+  'CWR_LEVEL', 'BW_LEVEL',
+  'PT_01', 'PT_02', 'PT_03', 'CWR_PT_04', 'CWR_PT_05', 'CWR_PT_06',
+  'FLOW', 'FLOW_IN', 'FLOW_OUT',
+  'PH', 'CL', 'TR', 'RAW_PH', 'RAW_TR', 'CW_PH', 'CW_CL', 'CW_TR',
+  'TOTALIZER', 'FLOW_TOTALIZER', 'KW',
+  // New WTP RTU keys (r_data names)
+  'LT_level_per1', 'flow_rate1', 'totalizer1',
+  'pump1_pt1', 'pump2_pt', 'pt_common',
+  'ph', 'chlorine', 'turbidity',
+];
+
+const WTP_MQTT_KEY_MAP: Record<string, string> = {
+  // New RTU keys -> canonical WTP_SENSORS mqttKey
+  LT_LEVEL_PER1: 'CWR_LEVEL',
+  FLOW_RATE1: 'FLOW',
+  TOTALIZER1: 'TOTALIZER',
+  PUMP1_PT1: 'PT_01',
+  PUMP2_PT: 'PT_02',
+  PT_COMMON: 'PT_03',
+  PH: 'PH',
+  CHLORINE: 'CL',
+  TURBIDITY: 'TR',
+  // Legacy aliases -> canonical WTP_SENSORS mqttKey
+  FLOW_IN: 'FLOW',
+  FLOW_TOTALIZER: 'TOTALIZER',
+  CW_PH: 'PH',
+  CW_CL: 'CL',
+  CW_TR: 'TR',
+  // Canonical keys (case-insensitive normalization)
+  CWR_LEVEL: 'CWR_LEVEL',
+  BW_LEVEL: 'BW_LEVEL',
+  PT_01: 'PT_01',
+  PT_02: 'PT_02',
+  PT_03: 'PT_03',
+  CWR_PT_04: 'CWR_PT_04',
+  CWR_PT_05: 'CWR_PT_05',
+  CWR_PT_06: 'CWR_PT_06',
+  FLOW: 'FLOW',
+  FLOW_OUT: 'FLOW_OUT',
+  TOTALIZER: 'TOTALIZER',
+  RAW_PH: 'RAW_PH',
+  RAW_TR: 'RAW_TR',
+  CL: 'CL',
+  TR: 'TR',
+  KW: 'KW',
+};
+
+/**
+ * Normalizes incoming MQTT tag keys for WTP (handling new RTU names, legacy aliases, and canonical keys).
+ */
+export const normalizeWtpMqttKey = (key: string): string => {
+  return WTP_MQTT_KEY_MAP[key.trim().toUpperCase()] ?? key;
+};
 
 /**
  * Normalizes incoming MQTT tag keys for OHT stations (handling both legacy and new RTU formats).

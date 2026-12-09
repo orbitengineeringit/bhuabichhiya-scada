@@ -76,7 +76,7 @@ const handler = async (req: Request): Promise<Response> => {
     // Fetch alarm from DB to verify it exists
     const { data: alarmRecord } = await supabase
       .from('alarms')
-      .select('id, tag_id, label, message, value, unit, section, alarm_type')
+      .select('id, tag_id, label, message, value, unit, section, alarm_type, created_at')
       .eq('id', alarmData.alarmId)
       .maybeSingle();
 
@@ -99,6 +99,7 @@ const handler = async (req: Request): Promise<Response> => {
       .from('tag_config')
       .select('id, alarm_enabled')
       .eq('tag_id', alarmRecord.tag_id)
+      .eq('section', alarmRecord.section)
       .maybeSingle();
 
     if (tagConfig && !tagConfig.alarm_enabled) {
@@ -107,16 +108,33 @@ const handler = async (req: Request): Promise<Response> => {
       });
     }
 
-    const { data: recipientRows } = await supabase
+    let recipientQuery = supabase
       .from('notification_recipients')
       .select('email')
-      .eq('scope', 'alarm')
-      .eq('tag_config_id', tagConfig?.id ?? '');
+      .eq('scope', 'alarm');
+    if (tagConfig?.id) {
+      recipientQuery = recipientQuery.or(`tag_config_id.is.null,tag_config_id.eq.${tagConfig.id}`);
+    } else {
+      recipientQuery = recipientQuery.is('tag_config_id', null);
+    }
+
+    const { data: recipientRows, error: recipientError } = await recipientQuery;
+    if (recipientError) {
+      console.error('[send-alarm-email] Failed to fetch recipients:', recipientError.message);
+    }
+
     const rawEmails: string[] = (recipientRows || []).map((r: any) => r.email);
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    const seenEmails = new Set<string>();
     const recipientEmails = rawEmails
-      .filter(e => typeof e === 'string' && emailRegex.test(e.trim()) && e.trim().length <= 255)
+      .filter((e): e is string => typeof e === 'string' && emailRegex.test(e.trim()) && e.trim().length <= 255)
       .map(e => e.trim())
+      .filter(e => {
+        const lower = e.toLowerCase();
+        if (seenEmails.has(lower)) return false;
+        seenEmails.add(lower);
+        return true;
+      })
       .slice(0, 10);
 
     if (recipientEmails.length === 0) {
@@ -124,8 +142,6 @@ const handler = async (req: Request): Promise<Response> => {
         status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
-
-    await supabase.from('alarms').update({ email_sent: true, email_sent_at: new Date().toISOString() }).eq('id', alarmData.alarmId);
 
     const smtpUser = Deno.env.get('SMTP_USER');
     const smtpPass = Deno.env.get('SMTP_PASSWORD');
@@ -146,7 +162,7 @@ const handler = async (req: Request): Promise<Response> => {
     };
 
     const alarmColor = getAlarmColor(alarmRecord.alarm_type);
-    const formattedTime = new Date(alarmData.timestamp).toLocaleString('en-IN', {
+    const formattedTime = new Date(alarmRecord.created_at || alarmData.timestamp).toLocaleString('en-IN', {
       timeZone: 'Asia/Kolkata', dateStyle: 'full', timeStyle: 'medium',
     });
 
@@ -206,6 +222,14 @@ const handler = async (req: Request): Promise<Response> => {
 
     const info = await transporter.sendMail(mailOptions);
     console.log('[send-alarm-email] Alarm Email sent successfully:', info.messageId);
+
+    const { error: updateError } = await supabase
+      .from('alarms')
+      .update({ email_sent: true, email_sent_at: new Date().toISOString() })
+      .eq('id', alarmRecord.id);
+    if (updateError) {
+      console.error('[send-alarm-email] Failed to update email_sent status:', updateError.message);
+    }
 
     return new Response(JSON.stringify({ success: true, message: 'Email sent', emailId: info.messageId }), {
       status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },

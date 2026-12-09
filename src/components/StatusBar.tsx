@@ -1,16 +1,17 @@
 import React, { useState, useEffect, forwardRef, memo, useMemo } from 'react';
 import { useScada } from '@/contexts/ScadaContext';
 import { useMqtt } from '@/contexts/MqttContext';
+import { getTagConnection } from '@/hooks/useTagConnection';
 import { Clock, Activity, Database, Wifi, WifiOff, Loader2 } from 'lucide-react';
 import GisSyncStatus from './GisSyncStatus';
 import { useGisAutoSync } from '@/hooks/useGisAutoSync';
 
 const StatusBar = memo(forwardRef<HTMLDivElement>((_, ref) => {
-  const { getActiveTagCount, intakeTags, ohtTags, wtpTags } = useScada();
+  const { intakeTags, ohtTags, wtpTags } = useScada();
   const { isConnected, isConnecting, config } = useMqtt();
   const [currentTime, setCurrentTime] = useState(new Date());
 
-  // Background push to MP Urban GIS every 30s
+  // Background push to MP Urban GIS every 1 hr
   useGisAutoSync(60 * 60 * 1000);
 
   useEffect(() => {
@@ -18,8 +19,51 @@ const StatusBar = memo(forwardRef<HTMLDivElement>((_, ref) => {
     return () => clearInterval(timer);
   }, []);
 
-  const activeCount = getActiveTagCount();
-  const totalCount = useMemo(() => intakeTags.length + ohtTags.length + wtpTags.length, [intakeTags.length, ohtTags.length, wtpTags.length]);
+  const installedTags = useMemo(
+    () => [...intakeTags, ...ohtTags, ...wtpTags].filter(t => !t.notInstalled),
+    [intakeTags, ohtTags, wtpTags]
+  );
+
+  const totalCount = installedTags.length;
+  let activeCount = 0;
+  let staleCount = 0;
+  let latestTelemetryMs = 0;
+
+  for (const t of installedTags) {
+    const conn = getTagConnection(t);
+    if (conn !== 'no-data') {
+      activeCount++;
+      if (conn === 'stale') staleCount++;
+    }
+    if (t.lastDataTime) {
+      const ms = new Date(t.lastDataTime).getTime();
+      if (ms > latestTelemetryMs) latestTelemetryMs = ms;
+    }
+  }
+
+  const telemetryAgeSec = latestTelemetryMs > 0
+    ? Math.max(0, Math.floor((currentTime.getTime() - latestTelemetryMs) / 1000))
+    : null;
+
+  let freshnessLabel = 'Offline';
+  let freshnessColorClass = 'text-destructive';
+  let dotClass = 'bg-destructive';
+
+  if (activeCount > 0) {
+    if (staleCount === activeCount) {
+      freshnessLabel = telemetryAgeSec !== null ? `Stale (${telemetryAgeSec}s)` : 'Stale';
+      freshnessColorClass = 'text-amber-500';
+      dotClass = 'bg-amber-500';
+    } else {
+      freshnessLabel = telemetryAgeSec !== null && telemetryAgeSec >= 5 ? `Live (${telemetryAgeSec}s)` : 'Live';
+      freshnessColorClass = 'text-success';
+      dotClass = 'bg-success pulse-live';
+    }
+  } else if (isConnected) {
+    freshnessLabel = 'No Telemetry';
+    freshnessColorClass = 'text-amber-500';
+    dotClass = 'bg-amber-500';
+  }
 
   const showConnecting = isConnecting || (!isConnected && config.autoConnect);
 
@@ -29,7 +73,7 @@ const StatusBar = memo(forwardRef<HTMLDivElement>((_, ref) => {
         {/* Left: Branding + MQTT Status */}
         <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-            <div className="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-success pulse-live shrink-0" />
+            <div className={`w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full shrink-0 ${dotClass}`} />
             <span className="text-gradient-primary font-semibold truncate hidden sm:block">Bhua Bicchiya SCADA</span>
             <span className="text-gradient-primary font-semibold sm:hidden">SCADA</span>
           </div>
@@ -66,8 +110,8 @@ const StatusBar = memo(forwardRef<HTMLDivElement>((_, ref) => {
             </span>
           </div>
           <div className="flex items-center gap-1 sm:gap-1.5">
-            <Activity className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-success shrink-0" />
-            <span className="text-muted-foreground hidden sm:inline">Live</span>
+            <Activity className={`h-3 w-3 sm:h-3.5 sm:w-3.5 shrink-0 ${freshnessColorClass}`} />
+            <span className={`hidden sm:inline ${freshnessColorClass}`}>{freshnessLabel}</span>
           </div>
         </div>
 

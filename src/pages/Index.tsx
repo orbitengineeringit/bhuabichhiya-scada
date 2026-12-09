@@ -1,13 +1,20 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useScada } from '@/contexts/ScadaContext';
+import { getTagConnection } from '@/hooks/useTagConnection';
 import StatusBar from '@/components/StatusBar';
 import MiniSparkline from '@/components/instruments/MiniSparkline';
 import { ArrowRight, Building2, Droplet, Cpu } from 'lucide-react';
 
 const Index = () => {
-  const { intakeTags, ohtTags, wtpTags, getActiveTagCount, isLoading } = useScada();
+  const { intakeTags, ohtTags, wtpTags, isLoading } = useScada();
   const navigate = useNavigate();
+  const [, setTick] = useState(0);
+
+  useEffect(() => {
+    const id = setInterval(() => setTick(t => (t + 1) % 1_000_000), 1000);
+    return () => clearInterval(id);
+  }, []);
 
   if (isLoading) {
     return (
@@ -23,7 +30,7 @@ const Index = () => {
   const installedTags = (tags: typeof intakeTags) => tags.filter(t => !t.notInstalled);
 
   const getDataActiveCount = (tags: typeof intakeTags) => {
-    return installedTags(tags).filter(t => t.value !== 0 || (t.lastDataTime && t.lastDataTime.getTime() > 0)).length;
+    return installedTags(tags).filter(t => getTagConnection(t) !== 'no-data').length;
   };
 
   const totalSensors = installedTags(intakeTags).length + installedTags(ohtTags).length + installedTags(wtpTags).length;
@@ -310,9 +317,13 @@ const Index = () => {
                 <h1 className="text-3xl sm:text-4xl md:text-5xl font-black tracking-tight bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 dark:from-cyan-400 dark:via-blue-400 dark:to-indigo-400 bg-clip-text text-transparent select-none">
                   SCADA
                 </h1>
-                <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/10 dark:bg-emerald-500/20 border border-emerald-500/20 text-emerald-500 text-[10px] font-extrabold uppercase tracking-wider animate-pulse">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                  Live System
+                <span className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[10px] font-extrabold uppercase tracking-wider ${
+                  totalActive > 0
+                    ? 'bg-emerald-500/10 dark:bg-emerald-500/20 border-emerald-500/20 text-emerald-500 animate-pulse'
+                    : 'bg-destructive/10 border-destructive/20 text-destructive'
+                }`}>
+                  <span className={`w-1.5 h-1.5 rounded-full ${totalActive > 0 ? 'bg-emerald-500' : 'bg-destructive'}`} />
+                  {totalActive > 0 ? 'Live System' : 'Offline'}
                 </span>
               </div>
               <p className="text-xs text-muted-foreground/80 font-medium">
@@ -363,8 +374,10 @@ const Index = () => {
                 <div className="flex items-center justify-between">
                   <span className="text-[9px] font-extrabold text-muted-foreground uppercase tracking-wider">Telemetry Sensors</span>
                   <div className="flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                    <span className="text-[9px] font-extrabold text-emerald-500">ACTIVE</span>
+                    <span className={`w-2 h-2 rounded-full ${totalActive > 0 ? 'bg-emerald-500 animate-pulse' : 'bg-destructive'}`} />
+                    <span className={`text-[9px] font-extrabold ${totalActive > 0 ? 'text-emerald-500' : 'text-destructive'}`}>
+                      {totalActive > 0 ? 'ACTIVE' : 'OFFLINE'}
+                    </span>
                   </div>
                 </div>
                 <div className="mt-2">
@@ -381,8 +394,15 @@ const Index = () => {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 md:gap-8 max-w-6xl mx-auto items-stretch">
           {cards.map((card, index) => {
             const activeCount = getDataActiveCount(card.tags);
-            const lastUpdate = card.tags.reduce((latest, t) => t.timestamp > latest ? t.timestamp : latest, new Date(0));
-            const sparkData = card.tags.filter(t => t.sensorType === 'analog').slice(0, 3).map(t => t.value);
+            const lastUpdate = installedTags(card.tags).reduce((latest, t) => {
+              if (!t.lastDataTime) return latest;
+              const dt = new Date(t.lastDataTime);
+              return dt > latest ? dt : latest;
+            }, new Date(0));
+            const sparkData = installedTags(card.tags)
+              .filter(t => t.sensorType === 'analog' && getTagConnection(t) !== 'no-data')
+              .slice(0, 3)
+              .map(t => t.value);
 
             return (
               <button
@@ -407,7 +427,7 @@ const Index = () => {
                   <div className="mt-auto">
                     <div className="flex items-center justify-between mb-4 border-t border-slate-100 dark:border-white/10 pt-5">
                       <div className="flex items-center gap-2">
-                        <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(34,197,94,0.5)] pulse-live" />
+                        <div className={`w-2.5 h-2.5 rounded-full ${activeCount > 0 ? 'bg-emerald-500 shadow-[0_0_8px_rgba(34,197,94,0.5)] pulse-live' : 'bg-destructive shadow-[0_0_8px_rgba(239,68,68,0.5)]'}`} />
                         <span className="text-sm text-slate-700 dark:text-foreground font-semibold">{installedTags(card.tags).length} Total Sensors</span>
                       </div>
                       <span className="text-[10px] font-mono text-slate-500 dark:text-muted-foreground bg-slate-100 dark:bg-black/30 px-2 py-1.5 rounded-md border border-slate-200 dark:border-white/5">
@@ -417,7 +437,11 @@ const Index = () => {
 
                     <div className="flex items-center justify-between bg-slate-50 dark:bg-black/20 p-3 rounded-xl border border-slate-200/80 dark:border-white/5">
                       <div className="flex items-center gap-2">
-                        <span className="px-3 py-1.5 rounded-lg text-xs font-mono bg-emerald-50 dark:bg-success/20 text-emerald-700 dark:text-success font-bold tracking-wide border border-emerald-200 dark:border-success/30">
+                        <span className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold tracking-wide border ${
+                          activeCount > 0
+                            ? 'bg-emerald-50 dark:bg-success/20 text-emerald-700 dark:text-success border-emerald-200 dark:border-success/30'
+                            : 'bg-destructive/10 text-destructive border-destructive/30'
+                        }`}>
                           {activeCount} Active
                         </span>
                       </div>
