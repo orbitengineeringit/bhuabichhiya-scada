@@ -91,11 +91,22 @@ const GisSyncStatus = () => {
     try {
       const { data, error } = await supabase.functions.invoke('gis-sync');
       if (error) throw error;
-      const res = data as { proof?: { status?: number | null; duration_ms?: number | null; response?: string | null }; success?: boolean; request_payload?: unknown } | null;
+      const res = data as {
+        proof?: { status?: number | null; duration_ms?: number | null; response?: string | null };
+        success?: boolean;
+        skipped?: boolean;
+        error?: string | null;
+        request_payload?: unknown;
+      } | null;
       const proof = res?.proof;
       const ok = res?.success;
-      if (ok) toast.success(`GIS sync OK (HTTP ${proof?.status})`);
-      else toast.error(`GIS sync failed: HTTP ${proof?.status ?? 'n/a'}`);
+      if (ok && (res?.skipped || proof?.status == null)) {
+        toast.info(res?.error || proof?.response || 'GIS sync skipped: all stations offline');
+      } else if (ok) {
+        toast.success(`GIS sync OK (HTTP ${proof?.status})`);
+      } else {
+        toast.error(`GIS sync failed: HTTP ${proof?.status ?? 'n/a'}`);
+      }
       localStorage.setItem('gov_last_payload', JSON.stringify(res?.request_payload ?? null));
       localStorage.setItem('gov_last_response', JSON.stringify(proof ?? null));
       localStorage.setItem('gov_last_sync_at', new Date().toISOString());

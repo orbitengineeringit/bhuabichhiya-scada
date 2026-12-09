@@ -6,9 +6,25 @@
 -- ============================================================
 
 -- 1. Raise scada-ingest-cron pg_net timeout from 35s to 45s
-UPDATE cron.job
-SET command = replace(command, 'timeout_milliseconds := 35000', 'timeout_milliseconds := 45000')
+SELECT cron.unschedule(jobid)
+FROM cron.job
 WHERE jobname = 'scada-ingest-cron';
+
+SELECT cron.schedule(
+  'scada-ingest-cron',
+  '*/5 * * * *',
+  $$
+  SELECT net.http_post(
+    url                  := 'https://kpzlcjgopkyyioimihae.supabase.co/functions/v1/scada-ingest',
+    headers              := jsonb_build_object(
+      'Content-Type', 'application/json',
+      'x-cron-key', (SELECT cron_secret FROM public.gis_config ORDER BY created_at DESC LIMIT 1)
+    ),
+    body                 := '{}'::jsonb,
+    timeout_milliseconds := 45000
+  );
+  $$
+);
 
 -- 2. Ensure totalizer_start / totalizer_end columns exist on consumption_data
 ALTER TABLE public.consumption_data
