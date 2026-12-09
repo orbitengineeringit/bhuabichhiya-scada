@@ -29,7 +29,12 @@ async function fetchAllPaginated(
   while (hasMore) {
     const from = page * PAGE_SIZE;
     const to = from + PAGE_SIZE - 1;
-    let query = supabase.from(table).select(select).order(orderCol, { ascending: true }).range(from, to);
+    let query = supabase
+      .from(table)
+      .select(select)
+      .order(orderCol, { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to);
     query = filters(query);
     const { data, error } = await query;
 
@@ -146,12 +151,14 @@ serve(async (req) => {
 
     // ===== STEP 2: Check if 3-month export is due =====
     if (action === 'daily_check' || action === 'export') {
-      const { data: lastExport } = await supabase
+      const { data: lastExport, error: lastExportError } = await supabase
         .from('data_exports')
         .select('period_end')
+        .eq('status', 'exported')
         .order('period_end', { ascending: false })
         .limit(1)
         .maybeSingle();
+      if (lastExportError) throw new Error(`Failed to fetch last export: ${lastExportError.message}`);
 
       const now = new Date();
       const lastExportEnd = lastExport ? new Date(lastExport.period_end) : null;
@@ -201,23 +208,31 @@ serve(async (req) => {
 
           if (totalRecords > 0) {
             // Build CSV with all data types
+            const formatNum = (v: unknown, decimals: number): string => {
+              if (v === null || v === undefined || v === '') return '';
+              const n = Number(v);
+              return Number.isFinite(n) ? n.toFixed(decimals) : '';
+            };
+
             const csvParts: string[] = [];
             csvParts.push('Type,Timestamp/Date,Section,Tag/Pump ID,Value,Min,Max,Avg,Samples,Runtime(s),Starts,Consumption\n');
 
             // Aggregates
             for (const row of allAggregates) {
-              csvParts.push(`Aggregate,${row.bucket_start},${row.section},${row.tag_id},,${Number(row.min_value).toFixed(4)},${Number(row.max_value).toFixed(4)},${Number(row.avg_value).toFixed(4)},${row.sample_count},,,\n`);
+              csvParts.push(`Aggregate,${row.bucket_start},${row.section},${row.tag_id},,${formatNum(row.min_value, 4)},${formatNum(row.max_value, 4)},${formatNum(row.avg_value, 4)},${row.sample_count ?? ''},,,\n`);
             }
 
             // Pump analytics (daily summaries)
             for (const row of allPumpAnalytics) {
-              csvParts.push(`PumpDaily,${row.date},${row.section},${row.pump_id},,,,,,${row.runtime_seconds},${row.start_count},\n`);
+              csvParts.push(`PumpDaily,${row.date},${row.section},${row.pump_id},,,,,,${row.runtime_seconds ?? ''},${row.start_count ?? ''},\n`);
             }
 
             // Consumption data
             for (const row of allConsumption) {
-              const ts = row.hour !== null ? `${row.date} ${String(row.hour).padStart(2, '0')}:00` : row.date;
-              csvParts.push(`Consumption,${ts},${row.section},,,,,,,,,${Number(row.hourly_consumption || row.daily_consumption).toFixed(2)}\n`);
+              const hasHour = row.hour !== null && row.hour !== undefined;
+              const ts = hasHour ? `${row.date} ${String(row.hour).padStart(2, '0')}:00` : row.date;
+              const consumptionVal = hasHour ? row.hourly_consumption : row.daily_consumption;
+              csvParts.push(`Consumption,${ts},${row.section},,,,,,,,,${formatNum(consumptionVal, 2)}\n`);
             }
 
             const csv = csvParts.join('');
@@ -244,7 +259,7 @@ serve(async (req) => {
 
             const downloadUrl = signedUrlData?.signedUrl || '';
 
-            const { data: exportRecord } = await supabase
+            const { data: exportRecord, error: exportInsertError } = await supabase
               .from('data_exports')
               .insert({
                 period_start: periodStart.toISOString(),
@@ -255,6 +270,10 @@ serve(async (req) => {
               })
               .select('id')
               .single();
+
+            if (exportInsertError) {
+              throw new Error(`Failed to record data_exports row: ${exportInsertError.message}`);
+            }
 
             // Send email notification via Gmail SMTP
             const { data: plantConfig } = await supabase.from('plant_config').select('plant_name').limit(1).maybeSingle();

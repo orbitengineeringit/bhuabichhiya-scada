@@ -17,6 +17,12 @@ interface RequestBody {
   dateRange?: { from?: string; to?: string };
 }
 
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+
+function toIstDateStr(d: Date): string {
+  return new Date(d.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
 const SYSTEM_PROMPT = `You are "Plant Assistant" — an expert AI-SCADA copilot for the Bhua Bicchiya Water Treatment Plant (13 MLD, AMRUT 2.0). You combine live telemetry with 30-day historian data to deliver operator-grade insights, predictive maintenance, and anomaly detection.
 
 SCOPE — answer ANY question that relates to this plant, even if phrased casually. Treat ALL of the following as IN-SCOPE and ALWAYS answer them using the provided data context (never refuse):
@@ -99,6 +105,7 @@ Deno.serve(async (req) => {
       .select("id", { count: "exact", head: true })
       .eq("user_id", userId)
       .eq("role", "user")
+      .eq("deleted", false)
       .gte("created_at", windowStart.toISOString());
     const used = count ?? 0;
     const remaining = Math.max(0, DAILY_LIMIT - used);
@@ -130,42 +137,75 @@ Deno.serve(async (req) => {
     // Cap to 31 days
     const maxMs = 31 * 24 * 60 * 60 * 1000;
     const fromCapped = new Date(Math.max(from.getTime(), to.getTime() - maxMs));
+    const fromDateIst = toIstDateStr(fromCapped);
+    const toDateIst = toIstDateStr(to);
+
+    const PAGE_SIZE = 1000;
+    async function fetchPaginatedRows(
+      buildQuery: (fromRow: number, toRow: number) => PromiseLike<{ data: any[] | null; error: any }>,
+      maxPages = 25,
+    ): Promise<any[]> {
+      const all: any[] = [];
+      for (let page = 0; page < maxPages; page++) {
+        const start = page * PAGE_SIZE;
+        const end = start + PAGE_SIZE - 1;
+        const { data, error } = await buildQuery(start, end);
+        if (error) {
+          console.error("[plant-assistant] Paginated query error:", error.message);
+          break;
+        }
+        const batch = data ?? [];
+        all.push(...batch);
+        if (batch.length < PAGE_SIZE) break;
+      }
+      return all;
+    }
 
     // Fetch plant data in parallel
-    const [consumption, pumps, alarms, aggregates] = await Promise.all([
-      supabase
-        .from("consumption_data")
-        .select("section,date,hour,hourly_consumption,daily_consumption")
-        .gte("date", fromCapped.toISOString().slice(0, 10))
-        .lte("date", to.toISOString().slice(0, 10))
-        .order("date", { ascending: false })
-        .limit(500),
+    const [consumptionData, pumps, alarms, aggregatesData] = await Promise.all([
+      fetchPaginatedRows(
+        (start, end) =>
+          supabase
+            .from("consumption_data")
+            .select("section,date,hour,hourly_consumption,daily_consumption")
+            .gte("date", fromDateIst)
+            .lte("date", toDateIst)
+            .order("date", { ascending: false })
+            .order("id", { ascending: true })
+            .range(start, end),
+        10,
+      ),
       supabase
         .from("pump_analytics")
         .select("section,pump_id,date,runtime_seconds,start_count,total_runtime_seconds,total_start_count,current_state")
-        .gte("date", fromCapped.toISOString().slice(0, 10))
-        .lte("date", to.toISOString().slice(0, 10))
+        .gte("date", fromDateIst)
+        .lte("date", toDateIst)
         .order("date", { ascending: false })
-        .limit(300),
+        .limit(1000),
       supabase
         .from("alarms")
         .select("section,label,alarm_type,value,unit,acknowledged,created_at")
         .gte("created_at", fromCapped.toISOString())
         .lte("created_at", to.toISOString())
         .order("created_at", { ascending: false })
-        .limit(100),
-      supabase
-        .from("historian_aggregates")
-        .select("section,tag_id,bucket_start,min_value,max_value,avg_value,sample_count")
-        .gte("bucket_start", fromCapped.toISOString())
-        .lte("bucket_start", to.toISOString())
-        .order("bucket_start", { ascending: false })
-        .limit(300),
+        .limit(200),
+      fetchPaginatedRows(
+        (start, end) =>
+          supabase
+            .from("historian_aggregates")
+            .select("section,tag_id,bucket_start,min_value,max_value,avg_value,sample_count")
+            .gte("bucket_start", fromCapped.toISOString())
+            .lte("bucket_start", to.toISOString())
+            .order("bucket_start", { ascending: false })
+            .order("id", { ascending: true })
+            .range(start, end),
+        25,
+      ),
     ]);
 
     // Aggregate consumption summary
     const consumptionBySection: Record<string, number> = {};
-    (consumption.data || []).forEach((r: any) => {
+    consumptionData.forEach((r: any) => {
       consumptionBySection[r.section] = (consumptionBySection[r.section] || 0) + Number(r.hourly_consumption || 0);
     });
 
@@ -179,11 +219,11 @@ Deno.serve(async (req) => {
     });
 
     const dataContext = {
-      period: { from: fromCapped.toISOString().slice(0, 10), to: to.toISOString().slice(0, 10) },
+      period: { from: fromDateIst, to: toDateIst },
       live_now: liveSnapshot || null,
       today_summary: (() => {
-        const today = new Date().toISOString().slice(0, 10);
-        const rows = (consumption.data || []).filter((r: any) => r.date === today);
+        const today = toIstDateStr(new Date());
+        const rows = consumptionData.filter((r: any) => r.date === today);
         const bySection: Record<string, number> = {};
         rows.forEach((r: any) => {
           bySection[r.section] = (bySection[r.section] || 0) + Number(r.hourly_consumption || 0);
@@ -191,15 +231,15 @@ Deno.serve(async (req) => {
         const total = Object.values(bySection).reduce((a, b) => a + b, 0);
         return {
           date: today,
-          window: "00:00 → now",
+          window: "00:00 → now (IST)",
           total_KL: Number(total.toFixed(2)),
           by_section_KL: Object.fromEntries(Object.entries(bySection).map(([k, v]) => [k, Number(v.toFixed(2))])),
           hours_with_data: rows.length,
         };
       })(),
       yesterday_summary: (() => {
-        const y = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-        const rows = (consumption.data || []).filter((r: any) => r.date === y);
+        const y = toIstDateStr(new Date(Date.now() - 24 * 60 * 60 * 1000));
+        const rows = consumptionData.filter((r: any) => r.date === y);
         const bySection: Record<string, number> = {};
         rows.forEach((r: any) => {
           bySection[r.section] = (bySection[r.section] || 0) + Number(r.hourly_consumption || 0);
@@ -215,7 +255,7 @@ Deno.serve(async (req) => {
       consumption_total_KL_by_section: Object.fromEntries(
         Object.entries(consumptionBySection).map(([k, v]) => [k, Number(v.toFixed(2))])
       ),
-      consumption_recent: (consumption.data || []).slice(0, 80),
+      consumption_recent: consumptionData.slice(0, 80),
       pump_summary: Object.fromEntries(
         Object.entries(pumpSummary).map(([k, v]) => [
           k,
@@ -225,7 +265,7 @@ Deno.serve(async (req) => {
       pump_recent: (pumps.data || []).slice(0, 30),
       alarms_count: (alarms.data || []).length,
       alarms_recent: (alarms.data || []).slice(0, 20),
-      sensor_trends_recent: (aggregates.data || []).slice(0, 50),
+      sensor_trends_recent: aggregatesData.slice(0, 50),
     };
 
     const augmentedMessages = [
