@@ -283,7 +283,7 @@ export const useMqttTagSync = (
             tag_id: log.tagId, section: log.section, value: log.value,
             timestamp: new Date().toISOString(),
             source: log.reason ? `mqtt:${log.reason}` : 'mqtt',
-            mqtt_topic: log.topic,
+            mqtt_topic: null,
           }));
         if (logsToInsert.length > 0) {
           const { error } = await supabase.from('historian_logs').insert(logsToInsert);
@@ -691,21 +691,19 @@ export const useMqttTagSync = (
         });
       });
 
-      // Smart save decision
+      // Smart save decision: backend scada-ingest logs 5-minute snapshots steadily;
+      // browser only writes immediate digital state_change or alarm threshold events
+      // to prevent redundant analog bursts from filling the 500 MB database budget.
       const key = `${section}-${sensorId}`;
       const nowSave = Date.now();
       const prev = lastSaved.current.get(key);
       const abnormalNow = isAbnormalReading(sensor, displayValue);
-      const range = Math.max(1e-6, (sensor.max ?? 1) - (sensor.min ?? 0));
-      const deltaPct = prev && prev.value !== null ? Math.abs(displayValue - prev.value) / range : 1;
 
       let reason: TagUpdate['reason'] | null = null;
       if (sensor.type !== 'analog' && prev && displayValue !== prev.value) {
         reason = 'state_change';
       } else if (abnormalNow && (!prev || !prev.inAlarm)) {
         reason = 'alarm';
-      } else if (prev && deltaPct >= ABNORMAL_DELTA_PCT) {
-        reason = 'abnormal';
       }
 
       if (reason) {

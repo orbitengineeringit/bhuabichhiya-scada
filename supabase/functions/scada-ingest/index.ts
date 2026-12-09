@@ -501,14 +501,14 @@ Deno.serve(async (req) => {
 
     const logs = Array.from(byTag.values())
       .filter(({ sensor }) => configMap.has(`${sensor.section}-${sensor.id}`))
-      .map(({ sensor, value, topic, at }) => ({
+      .map(({ sensor, value, at }) => ({
         tag_config_id: configMap.get(`${sensor.section}-${sensor.id}`),
         tag_id: sensor.id,
         section: sensor.section,
         value,
         timestamp: at,
         source: "backend:5min",
-        mqtt_topic: topic,
+        mqtt_topic: null,
       }));
 
     const { error: insertErr } = logs.length > 0

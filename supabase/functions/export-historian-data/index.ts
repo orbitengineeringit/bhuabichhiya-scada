@@ -8,7 +8,12 @@ const corsHeaders = {
 };
 
 const EXPORT_INTERVAL_DAYS = 90;
-const RAW_RETENTION_DAYS = 7;
+const EXPORT_SETTLE_DAYS = 7;
+const RAW_RETENTION_DAYS = 240; // Keep up to 8 months (at least 6m) while within 500 MB free-tier cap
+const MIN_RAW_FLOOR_DAYS = 30;
+const MAX_RAW_ROWS = 1_850_000;
+const DB_SOFT_LIMIT_BYTES = 430 * 1024 * 1024;
+const DB_EMERGENCY_LIMIT_BYTES = 465 * 1024 * 1024;
 const PAGE_SIZE = 1000;
 
 /**
@@ -112,7 +117,7 @@ serve(async (req) => {
     const action = body.action || 'daily_check';
     const results: any = { action, steps: [] };
 
-    // ===== STEP 1: Cleanup raw historian_logs older than 7 days =====
+    // ===== STEP 1: Cleanup raw historian_logs (>240d age or >500MB safety cap) =====
     if (action === 'daily_check' || action === 'cleanup_raw') {
       const cutoff = new Date(Date.now() - RAW_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString();
 
@@ -121,9 +126,10 @@ serve(async (req) => {
         .select('*', { count: 'exact', head: true })
         .lt('timestamp', cutoff);
 
+      let totalDeleted = 0;
+      const BATCH = 1000;
+
       if (rawCount && rawCount > 0) {
-        const BATCH = 1000;
-        let totalDeleted = 0;
         let hasMore = true;
 
         while (hasMore && totalDeleted < 100000) {
@@ -131,6 +137,7 @@ serve(async (req) => {
             .from('historian_logs')
             .select('id')
             .lt('timestamp', cutoff)
+            .order('timestamp', { ascending: true })
             .limit(BATCH);
 
           if (!toDelete || toDelete.length === 0) { hasMore = false; break; }
@@ -142,11 +149,51 @@ serve(async (req) => {
           totalDeleted += toDelete.length;
           if (toDelete.length < BATCH) hasMore = false;
         }
-
-        results.steps.push({ step: 'cleanup_raw', deleted: totalDeleted, totalEligible: rawCount });
-      } else {
-        results.steps.push({ step: 'cleanup_raw', message: 'No raw data to clean' });
       }
+
+      // Capacity-aware trim to protect the 500 MB Supabase free-tier ceiling
+      let capacityDeleted = 0;
+      const { data: healthRows } = await supabase.rpc('get_storage_health');
+      const health = Array.isArray(healthRows) ? healthRows[0] : healthRows;
+      if (health) {
+        const dbBytes = Number(health.db_bytes || 0);
+        const liveRows = Number(health.historian_live_rows || 0);
+        const deadRows = Number(health.historian_dead_rows || 0);
+        const overRowCap = liveRows > MAX_RAW_ROWS;
+        const overSoftDbCap = dbBytes > DB_SOFT_LIMIT_BYTES && deadRows < 50_000;
+        const overEmergencyDbCap = dbBytes > DB_EMERGENCY_LIMIT_BYTES;
+
+        if (overRowCap || overSoftDbCap || overEmergencyDbCap) {
+          const trimTarget = overRowCap ? Math.min(30_000, liveRows - MAX_RAW_ROWS + 10_000) : 25_000;
+          const floorCutoff = overEmergencyDbCap
+            ? new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
+            : new Date(Date.now() - MIN_RAW_FLOOR_DAYS * 24 * 60 * 60 * 1000).toISOString();
+
+          while (capacityDeleted < trimTarget) {
+            const { data: oldest } = await supabase
+              .from('historian_logs')
+              .select('id')
+              .lt('timestamp', floorCutoff)
+              .order('timestamp', { ascending: true })
+              .limit(BATCH);
+
+            if (!oldest || oldest.length === 0) break;
+            const ids = oldest.map((r: any) => r.id);
+            const { error } = await supabase.from('historian_logs').delete().in('id', ids);
+            if (error) { results.steps.push({ step: 'cleanup_raw_capacity', error: error.message }); break; }
+            capacityDeleted += oldest.length;
+            if (oldest.length < BATCH) break;
+          }
+        }
+      }
+
+      results.steps.push({
+        step: 'cleanup_raw',
+        deleted: totalDeleted,
+        capacityDeleted,
+        totalEligible: rawCount || 0,
+        storageHealth: health || null,
+      });
     }
 
     // ===== STEP 2: Check if 3-month export is due =====
@@ -167,7 +214,7 @@ serve(async (req) => {
 
       if (shouldExport || action === 'export') {
         const periodStart = lastExportEnd || new Date('2024-01-01');
-        const periodEnd = new Date(now.getTime() - RAW_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+        const periodEnd = new Date(now.getTime() - EXPORT_SETTLE_DAYS * 24 * 60 * 60 * 1000);
 
         if (periodEnd > periodStart) {
           const pStart = periodStart.toISOString();

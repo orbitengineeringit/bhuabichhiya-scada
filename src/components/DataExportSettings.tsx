@@ -100,8 +100,8 @@ const DataExportSettings: React.FC = () => {
         <CardContent>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="p-4 rounded-lg bg-primary/5 border border-primary/20">
-              <h4 className="font-semibold text-sm text-primary mb-1">Raw Data</h4>
-              <p className="text-xs text-muted-foreground">Kept for <strong>7 days</strong>, then auto-cleaned (hourly aggregates preserved)</p>
+              <h4 className="font-semibold text-sm text-primary mb-1">Raw 5-Min Data</h4>
+              <p className="text-xs text-muted-foreground">Kept for <strong>6–8 months</strong> (max capacity auto-managed safely under 500 MB free tier; hourly archives always preserved)</p>
             </div>
             <div className="p-4 rounded-lg bg-success/5 border border-success/20">
               <h4 className="font-semibold text-sm text-success mb-1">Hourly Aggregates</h4>
