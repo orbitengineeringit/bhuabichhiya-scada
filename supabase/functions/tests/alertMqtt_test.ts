@@ -148,3 +148,165 @@ Deno.test("partial observations sustain unchanged process fingerprints between f
   });
   assert.equal(changed.frozen?.since, 3 * MINUTE);
 });
+
+const wtpAliases = new Map([
+  ["CWR_LEVEL", "WTP-LT-CW"],
+  ["LT_LEVEL_PER1", "WTP-LT-CW"],
+  ["FLOW", "WTP-Flow-IN"],
+  ["FLOW_IN", "WTP-Flow-IN"],
+  ["FLOW_RATE1", "WTP-Flow-IN"],
+  ["TOTALIZER", "WTP-Totalizer"],
+  ["FLOW_TOTALIZER", "WTP-Totalizer"],
+  ["TOTALIZER1", "WTP-Totalizer"],
+  ["PT_01", "WTP-PT1"],
+  ["PUMP1_PT1", "WTP-PT1"],
+  ["PT_02", "WTP-PT2"],
+  ["PUMP2_PT", "WTP-PT2"],
+  ["PT_03", "WTP-CombinedPT1"],
+  ["PT_COMMON", "WTP-CombinedPT1"],
+  ["PH", "WTP-PH"],
+  ["CW_PH", "WTP-PH"],
+  ["CL", "WTP-CL"],
+  ["CW_CL", "WTP-CL"],
+  ["CHLORINE", "WTP-CL"],
+  ["TR", "WTP-TA"],
+  ["CW_TR", "WTP-TA"],
+  ["TURBIDITY", "WTP-TA"],
+]);
+
+const EXACT_WTP_PAYLOAD =
+  '{"params":{"dir":"up","id":"00601926072200006541","r_data":[{"name":"LT_level_per1","value":"62","err":"0"},{"name":"flow_rate1","value":"65.5938","err":"0"},{"name":"totalizer1","value":"16915.2","err":"0"},{"name":"pump1_pt1","value":"0","err":"0"},{"name":"pump2_pt","value":"3.3857","err":"0"},{"name":"pt_common","value":"3.41557","err":"0"},{"name":"ph","value":"7.93647","err":"0"},{"name":"chlorine","value":"2.14327","err":"0"},{"name":"turbidity","value":"1.98197","err":"0"},{"name":"cwr_lvl_mtr","value":"2.49445","err":"0"}]}}';
+
+Deno.test("parses exact Orbit/BICHIYA/WTP/0000000001 params.r_data payload into canonical WTP tags", () => {
+  const aliasesWithParams = new Map(wtpAliases);
+  aliasesWithParams.set("PARAMS", "shouldNotMatch");
+  const tokens = new Map<string, string>();
+  const readings = parseMqttReadings(
+    EXACT_WTP_PAYLOAD,
+    aliasesWithParams,
+    (key) => key.toUpperCase(),
+    undefined,
+    tokens,
+  );
+  assert.deepEqual(
+    { ...readings },
+    {
+      "WTP-LT-CW": 62,
+      "WTP-Flow-IN": 65.5938,
+      "WTP-Totalizer": 16915.2,
+      "WTP-PT1": 0,
+      "WTP-PT2": 3.3857,
+      "WTP-CombinedPT1": 3.41557,
+      "WTP-PH": 7.93647,
+      "WTP-CL": 2.14327,
+      "WTP-TA": 1.98197,
+    },
+  );
+  assert.equal(Object.hasOwn(readings, "shouldNotMatch"), false);
+  assert.equal(tokens.get("WTP-LT-CW"), '"62"');
+  assert.equal(tokens.get("WTP-CL"), '"2.14327"');
+});
+
+Deno.test("handles non-zero r_data err flags as null faults without rawTokens and guards duplicate collisions", () => {
+  const faultPayload = JSON.stringify({
+    params: {
+      dir: "up",
+      id: "00601926072200006541",
+      r_data: [
+        { name: "LT_level_per1", value: "62", err: "0" },
+        { name: "flow_rate1", value: "0", err: "1" },
+        { name: "ph", value: "7.5", err: 2 },
+        { name: "chlorine", value: "2.1", err: "" },
+      ],
+    },
+  });
+  const tokens = new Map<string, string>();
+  const readings = parseMqttReadings(
+    faultPayload,
+    wtpAliases,
+    (key) => key.toUpperCase(),
+    undefined,
+    tokens,
+  );
+  assert.deepEqual(
+    { ...readings },
+    {
+      "WTP-LT-CW": 62,
+      "WTP-Flow-IN": null,
+      "WTP-PH": null,
+      "WTP-CL": 2.1,
+    },
+  );
+  assert.equal(tokens.has("WTP-Flow-IN"), false);
+  assert.equal(tokens.has("WTP-PH"), false);
+  assert.equal(tokens.get("WTP-LT-CW"), '"62"');
+  assert.equal(tokens.get("WTP-CL"), '"2.1"');
+
+  // Duplicate canonical tag collision across r_data entries drops the tag and token.
+  const collisionPayload = JSON.stringify({
+    params: {
+      r_data: [
+        { name: "ph", value: "7.5", err: "0" },
+        { name: "CW_PH", value: "7.6", err: "1" },
+        { name: "chlorine", value: "2.1", err: "0" },
+      ],
+    },
+  });
+  const collisionTokens = new Map<string, string>();
+  const collisionReadings = parseMqttReadings(
+    collisionPayload,
+    wtpAliases,
+    (key) => key.toUpperCase(),
+    undefined,
+    collisionTokens,
+  );
+  assert.deepEqual({ ...collisionReadings }, { "WTP-CL": 2.1 });
+  assert.equal(collisionTokens.has("WTP-PH"), false);
+});
+
+Deno.test("fingerprintProcessValues is stable across WTP r_data metadata changes and matches active WTP config tags", async () => {
+  const wtpStation = alertConfig.stations.find((s) => s.id === "wtp");
+  assert.ok(wtpStation);
+  assert.equal(wtpStation.tags["WTP-KW"].mode, "intentionally_off");
+
+  const activeTags = Object.entries(wtpStation.tags)
+    .filter(([, tag]) => tag.mode !== "intentionally_off")
+    .map(([id]) => id);
+
+  async function fp(packet: string) {
+    const tokens = new Map<string, string>();
+    parseMqttReadings(packet, wtpAliases, (key) => key.toUpperCase(), undefined, tokens);
+    return await fingerprintProcessValues(activeTags, tokens);
+  }
+
+  const first = await fp(EXACT_WTP_PAYLOAD);
+  assert.match(first ?? "", /^[0-9a-f]{64}$/);
+
+  const reorderedSameValues = JSON.stringify({
+    params: {
+      dir: "up",
+      id: "99999999999999999999",
+      r_data: [
+        { name: "turbidity", value: "1.98197", err: "0" },
+        { name: "chlorine", value: "2.14327", err: "0" },
+        { name: "ph", value: "7.93647", err: "0" },
+        { name: "pt_common", value: "3.41557", err: "0" },
+        { name: "pump2_pt", value: "3.3857", err: "0" },
+        { name: "pump1_pt1", value: "0", err: "0" },
+        { name: "totalizer1", value: "16915.2", err: "0" },
+        { name: "flow_rate1", value: "65.5938", err: "0" },
+        { name: "LT_level_per1", value: "62", err: "0" },
+      ],
+    },
+  });
+  assert.equal(first, await fp(reorderedSameValues));
+
+  const changedLexeme = EXACT_WTP_PAYLOAD.replace('"62"', '"62.0"');
+  assert.notEqual(first, await fp(changedLexeme));
+
+  const faultedActiveTag = EXACT_WTP_PAYLOAD.replace(
+    '{"name":"ph","value":"7.93647","err":"0"}',
+    '{"name":"ph","value":"7.93647","err":"1"}',
+  );
+  assert.equal(await fp(faultedActiveTag), undefined);
+});

@@ -221,7 +221,7 @@
         },
         "WTP-KW": {
           "label": "Energy Meter (kW)",
-          "mode": "intermittent_or_standby",
+          "mode": "intentionally_off",
           "minValid": 0,
           "maxValid": 100,
           "analog": true

@@ -105,20 +105,26 @@ export function parseMqttReadings(
   const readings: Record<string, number | null> = Object.create(null);
   const seen = new Set<string>();
 
+  function claimUniqueTag(key: unknown): string | undefined {
+    if (typeof key !== "string" || !key.trim()) return undefined;
+    const tag = aliases.get(normalizeKey(key));
+    if (!tag) return undefined;
+    if (seen.has(tag)) {
+      delete readings[tag];
+      rawTokens?.delete(tag);
+      return undefined;
+    }
+    seen.add(tag);
+    return tag;
+  }
+
   function add(
     key: unknown,
     holder: Record<string, unknown>,
     property: string,
   ) {
-    if (typeof key !== "string" || !key.trim()) return;
-    const tag = aliases.get(normalizeKey(key));
+    const tag = claimUniqueTag(key);
     if (!tag) return;
-    if (seen.has(tag)) {
-      delete readings[tag];
-      rawTokens?.delete(tag);
-      return;
-    }
-    seen.add(tag);
     const rawValue = holder[property];
     const wrapped = object(rawValue);
     const value = measurement(
@@ -135,13 +141,30 @@ export function parseMqttReadings(
     if (token !== undefined) rawTokens?.set(tag, token);
   }
 
+  function addRDataEntry(entry: Record<string, unknown>) {
+    const err = entry.err;
+    if (
+      Object.hasOwn(entry, "err") &&
+      err !== undefined &&
+      err !== null &&
+      String(err).trim() !== "" &&
+      String(err).trim() !== "0"
+    ) {
+      const tag = claimUniqueTag(entry.name);
+      if (!tag) return;
+      readings[tag] = null;
+      return;
+    }
+    add(entry.name, entry, "value");
+  }
+
   function addFields(
     fields: Record<string, unknown> | undefined,
-    skipEquipment = false,
+    skipKeys?: ReadonlySet<string>,
   ) {
     if (!fields) return;
     for (const key of Object.keys(fields)) {
-      if (!skipEquipment || key !== "equipment_data") add(key, fields, key);
+      if (!skipKeys?.has(key)) add(key, fields, key);
     }
   }
 
@@ -156,21 +179,35 @@ export function parseMqttReadings(
       return;
     }
 
+    const skipKeys = new Set(["equipment_data"]);
     const equipmentData = fields.equipment_data;
     if (typeof equipmentData === "string") {
       addFields(object(parseUniqueJson(equipmentData, sources)));
     } else {
       addFields(object(equipmentData));
     }
-    addFields(fields, true);
+
+    const params = object(fields.params);
+    if (params && Array.isArray(params.r_data)) {
+      skipKeys.add("params");
+      for (const item of params.r_data) {
+        const entry = object(item);
+        if (entry) addRDataEntry(entry);
+      }
+    }
+
+    addFields(fields, skipKeys);
   }
 
   if (Array.isArray(parsed)) {
     for (const item of parsed) {
       const fields = object(item);
       if (!fields) continue;
-      if (typeof fields.name === "string" && Object.hasOwn(fields, "value")) {
-        add(fields.name, fields, "value");
+      if (
+        typeof fields.name === "string" &&
+        (Object.hasOwn(fields, "value") || Object.hasOwn(fields, "err"))
+      ) {
+        addRDataEntry(fields);
       } else addEnvelope(fields);
     }
   } else {

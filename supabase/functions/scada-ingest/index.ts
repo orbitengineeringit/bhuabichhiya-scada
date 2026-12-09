@@ -103,6 +103,26 @@ const PT_TO_PUMP: Record<string, string> = {
   "WTP-PT1": "WTP-Pump1", "WTP-PT2": "WTP-Pump2", "WTP-PT3": "WTP-Pump3", "WTP-PT4": "WTP-Pump4",
 };
 
+const WTP_ALIASES: ReadonlyArray<[string, string]> = [
+  ["LT_LEVEL_PER1", "WTP-LT-CW"],
+  ["FLOW_RATE1", "WTP-Flow-IN"],
+  ["TOTALIZER1", "WTP-Totalizer"],
+  ["PUMP1_PT1", "WTP-PT1"],
+  ["PUMP2_PT", "WTP-PT2"],
+  ["PT_COMMON", "WTP-CombinedPT1"],
+  ["PH", "WTP-PH"],
+  ["CHLORINE", "WTP-CL"],
+  ["TURBIDITY", "WTP-TA"],
+  ["FLOW_IN", "WTP-Flow-IN"],
+  ["FLOW_TOTALIZER", "WTP-Totalizer"],
+  ["CW_PH", "WTP-PH"],
+  ["CW_CL", "WTP-CL"],
+  ["CW_TR", "WTP-TA"],
+];
+
+const DERIVED_PUMPS = new Set(["INT-Pump1", "INT-Pump2", "WTP-Pump1", "WTP-Pump2"]);
+const MAX_PUMP_DELTA_SECONDS = 900;
+
 function getDefaultSetpoints(sensor: Sensor): { high: number | null; low: number | null } {
   switch (sensor.instrumentType) {
     case 'pt': // Pressure: high at 80% of max, low at 10% of max
@@ -132,23 +152,31 @@ function readEngineeringValues(
   extraAliases?: Map<string, string>,
   rawTokens?: Map<string, string>,
 ) {
+  const caseInsensitive = target.section === "oht" || target.section === "wtp";
+  const normalizeKey = caseInsensitive ? (key: string) => key.toUpperCase() : undefined;
   const aliases = new Map(SENSORS.filter((sensor) =>
     sensor.section === target.section && sensor.subsection === target.subsection && sensor.mqttKey
-  ).map((sensor) => [sensor.mqttKey, sensor.id]));
+  ).map((sensor) => [normalizeKey ? normalizeKey(sensor.mqttKey) : sensor.mqttKey, sensor.id]));
   if (target.section === "oht") {
     for (const [alias, key] of [["LT", "LEVEL"], ["PT", "PT_01"], ["FLOW_IN", "FLOW"], ["FLOW_TOTALIZER", "TOTALIZER"]]) {
       const id = aliases.get(key);
       if (id) aliases.set(alias, id);
     }
+  } else if (target.section === "wtp") {
+    for (const [alias, id] of WTP_ALIASES) {
+      aliases.set(alias, id);
+    }
   }
-  for (const [alias, id] of extraAliases ?? []) aliases.set(alias, id);
+  for (const [alias, id] of extraAliases ?? []) {
+    aliases.set(normalizeKey ? normalizeKey(alias) : alias, id);
+  }
 
   // The RTUs publish engineering units. Keep the sign and explicit invalid
   // readings here for alerting. The historian applies its existing clamp below.
   return parseMqttReadings(
     payload,
     aliases,
-    target.section === "oht" ? (key) => key.toUpperCase() : undefined,
+    normalizeKey,
     extraAliases?.size ? new Set(extraAliases.values()) : undefined,
     rawTokens,
   );
@@ -243,8 +271,8 @@ async function collectSnapshot(cfg: MqttConfig | null): Promise<Capture> {
         error: err,
       });
     };
-    // Hard timeout: 25 seconds — absolute ceiling regardless of device state
-    const timer = setTimeout(() => finish(), 25_000);
+    // Hard timeout: 32 seconds — absolute ceiling regardless of device state
+    const timer = setTimeout(() => finish(), 32_000);
 
     client.on("connect", () => {
       client.subscribe(topics, { qos: 0 }, (err, grants) => {
@@ -310,7 +338,7 @@ function queueAlertEvidence(
         ),
       ];
       const aliases = new Map(extraTags.filter((tag): tag is string => !!tag).map((tag) => [
-        packet.section === "oht" ? tag.toUpperCase() : tag, tag,
+        packet.section === "oht" || packet.section === "wtp" ? tag.toUpperCase() : tag, tag,
       ]));
       const tokens = new Map<string, string>();
       const readings = readEngineeringValues(packet.payload, packet, aliases, tokens);
@@ -338,6 +366,72 @@ function queueAlertEvidence(
   try { edge?.waitUntil(task); } catch { /* Monitoring must not stop ingestion. */ }
 }
 
+async function updatePumpAnalytics(
+  supabase: SupabaseClient,
+  byTag: Map<string, HistorianValue>,
+) {
+  const pumpEntries = Array.from(byTag.values()).filter(({ sensor }) => DERIVED_PUMPS.has(sensor.id));
+  if (pumpEntries.length === 0) return;
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const istDate = new Date(nowMs + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+  const { data: existingRows, error: fetchErr } = await supabase
+    .from("pump_analytics")
+    .select("pump_id,section,date,runtime_seconds,start_count,total_runtime_seconds,total_start_count,current_state,last_state_change,updated_at")
+    .in("pump_id", pumpEntries.map(({ sensor }) => sensor.id))
+    .order("date", { ascending: false });
+
+  if (fetchErr) {
+    console.error("Failed to fetch pump_analytics:", fetchErr.message);
+    return;
+  }
+
+  const todayByPump = new Map<string, (typeof existingRows)[number]>();
+  const latestByPump = new Map<string, (typeof existingRows)[number]>();
+  for (const row of existingRows ?? []) {
+    if (!latestByPump.has(row.pump_id)) latestByPump.set(row.pump_id, row);
+    if (row.date === istDate && !todayByPump.has(row.pump_id)) todayByPump.set(row.pump_id, row);
+  }
+
+  const upserts = pumpEntries.map(({ sensor, value }) => {
+    const isRunning = value > 0;
+    const todayRow = todayByPump.get(sensor.id);
+    const latestRow = todayRow ?? latestByPump.get(sensor.id);
+    const prevState = Boolean(latestRow?.current_state);
+    const refIso = latestRow?.updated_at ?? latestRow?.last_state_change;
+    const refMs = refIso ? Date.parse(refIso) : NaN;
+    const deltaSec = Number.isFinite(refMs)
+      ? Math.max(0, Math.min(MAX_PUMP_DELTA_SECONDS, Math.round((nowMs - refMs) / 1000)))
+      : 0;
+    const addedRuntime = prevState ? deltaSec : 0;
+    const addedStart = !prevState && isRunning ? 1 : 0;
+
+    return {
+      pump_id: sensor.id,
+      section: sensor.section,
+      date: istDate,
+      runtime_seconds: Number(todayRow?.runtime_seconds ?? 0) + addedRuntime,
+      start_count: Number(todayRow?.start_count ?? 0) + addedStart,
+      total_runtime_seconds: Number(latestRow?.total_runtime_seconds ?? 0) + addedRuntime,
+      total_start_count: Number(latestRow?.total_start_count ?? 0) + addedStart,
+      current_state: isRunning,
+      last_state_change: !latestRow || prevState !== isRunning
+        ? nowIso
+        : (latestRow.last_state_change ?? nowIso),
+      updated_at: nowIso,
+    };
+  });
+
+  const { error: upsertErr } = await supabase
+    .from("pump_analytics")
+    .upsert(upserts, { onConflict: "pump_id,date" });
+  if (upsertErr) {
+    console.error("Failed to upsert pump_analytics:", upsertErr.message);
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
@@ -363,7 +457,12 @@ Deno.serve(async (req) => {
     }
 
     collectorAttemptAt = Date.now();
-    const { data: mqttCfg, error: mqttConfigError } = await supabase.from("mqtt_config").select("*").limit(1).maybeSingle();
+    const { data: mqttCfg, error: mqttConfigError } = await supabase
+      .from("mqtt_config")
+      .select("*")
+      .order("last_connected_at", { ascending: false, nullsFirst: false })
+      .limit(1)
+      .maybeSingle();
     capture = await collectSnapshot(mqttCfg as MqttConfig | null);
     if (capture.seenTopics.size === 0) {
       collectorHealthy = capture.brokerReady && !mqttConfigError;
@@ -371,13 +470,26 @@ Deno.serve(async (req) => {
     }
     const { byTag } = capture;
 
-    const tagRows = Array.from(byTag.values()).map(({ sensor }) => ({
-      section: sensor.section, tag_id: sensor.id, label: sensor.label, unit: sensor.unit,
-      is_active: true, activated_at: new Date().toISOString(), alarm_enabled: true,
-    }));
+    const tagRows = Array.from(byTag.values()).map(({ sensor }) => {
+      const defaults = getDefaultSetpoints(sensor);
+      return {
+        section: sensor.section,
+        tag_id: sensor.id,
+        label: sensor.label,
+        unit: sensor.unit,
+        is_active: true,
+        activated_at: new Date().toISOString(),
+        alarm_enabled: true,
+        high_setpoint: defaults.high,
+        low_setpoint: defaults.low,
+      };
+    });
     const uniqueTagRows = Array.from(new Map(tagRows.map(r => [`${r.section}-${r.tag_id}`, r])).values());
     if (uniqueTagRows.length > 0) {
-      await supabase.from("tag_config").upsert(uniqueTagRows, { onConflict: "section,tag_id", ignoreDuplicates: true });
+      const { error: upsertTagErr } = await supabase
+        .from("tag_config")
+        .upsert(uniqueTagRows, { onConflict: "section,tag_id", ignoreDuplicates: true });
+      if (upsertTagErr) console.error("Failed to upsert tag_config:", upsertTagErr.message);
     }
 
     const { data: configs, error: cfgErr } = uniqueTagRows.length > 0 ? await supabase
@@ -420,9 +532,16 @@ Deno.serve(async (req) => {
 
       if (!alarmEnabled) continue;
 
-      const defaults = getDefaultSetpoints(sensor);
-      const highThreshold = cfg?.high_setpoint != null ? Number(cfg.high_setpoint) : (defaults.high ?? null);
-      const lowThreshold = cfg?.low_setpoint != null ? Number(cfg.low_setpoint) : (defaults.low ?? null);
+      let highThreshold: number | null = null;
+      let lowThreshold: number | null = null;
+      if (!cfg) {
+        const defaults = getDefaultSetpoints(sensor);
+        highThreshold = defaults.high;
+        lowThreshold = defaults.low;
+      } else {
+        highThreshold = cfg.high_setpoint !== null && cfg.high_setpoint !== undefined ? Number(cfg.high_setpoint) : null;
+        lowThreshold = cfg.low_setpoint !== null && cfg.low_setpoint !== undefined ? Number(cfg.low_setpoint) : null;
+      }
 
       let alarmType: "High" | "Low" | null = null;
       if (highThreshold !== null && value > highThreshold) {
@@ -441,7 +560,9 @@ Deno.serve(async (req) => {
           .eq("alarm_type", alarmType)
           .gte("created_at", tenMinutesAgo);
 
-        if (!countErr && (count || 0) === 0) {
+        if (countErr) {
+          console.error(`Alarm debounce check failed for ${sensor.id}:`, countErr.message);
+        } else if ((count || 0) === 0) {
           alarmsToInsert.push({
             tag_id: sensor.id,
             tag_config_id: dbId || null,
@@ -464,10 +585,15 @@ Deno.serve(async (req) => {
       if (alarmErr) console.error("Failed to insert backend alarms:", alarmErr.message);
     }
 
-    await supabase.rpc("refresh_consumption_from_historian", {
+    await updatePumpAnalytics(supabase, byTag);
+
+    const { error: refreshErr } = await supabase.rpc("refresh_consumption_from_historian", {
       _from: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
       _to: new Date().toISOString(),
-    }).then(() => {}, () => {});
+    });
+    if (refreshErr) {
+      console.error("Failed to refresh consumption_data:", refreshErr.message);
+    }
 
     return new Response(JSON.stringify({
       success: true,
