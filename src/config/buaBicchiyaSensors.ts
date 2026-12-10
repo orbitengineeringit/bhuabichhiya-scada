@@ -190,7 +190,7 @@ export const VALID_OHT_KEYS = [
   'FCV',
   'TOTALIZER', 'FLOW_TOTALIZER',
   // New OHT RTU keys (r_data names)
-  'LT_level1', 'LT_level_per1', 'Pressure', 'totalizer1', 'flow rate1', 'flow_rate1',
+  'LT_level1', 'LT_level_per1', 'LT_Level', 'Pressure', 'totalizer1', 'Totalizer', 'flow rate1', 'flow_rate1', 'Flow Rate', 'Flow_Rate',
 ];
 export const VALID_INTAKE_KEYS = ['PT_01', 'PT_02', 'PT_03', 'PT_COM', 'LEVEL', 'FLOW', 'TOTALIZER', 'FLOW_TOTALIZER', 'KW'];
 export const VALID_WTP_KEYS = [
@@ -251,6 +251,7 @@ export const normalizeWtpMqttKey = (key: string): string => {
 const OHT_MQTT_KEY_MAP: Record<string, string> = {
   LT: 'LEVEL',
   LEVEL: 'LEVEL',
+  LT_LEVEL: 'LEVEL',
   LT_LEVEL1: 'LEVEL',
   LT_LEVEL_PER1: 'LEVEL',
   PT: 'PT_01',
@@ -258,6 +259,8 @@ const OHT_MQTT_KEY_MAP: Record<string, string> = {
   PRESSURE: 'PT_01',
   FLOW: 'FLOW',
   FLOW_IN: 'FLOW',
+  'FLOW RATE': 'FLOW',
+  FLOW_RATE: 'FLOW',
   'FLOW RATE1': 'FLOW',
   FLOW_RATE1: 'FLOW',
   FLOW_TOTALIZER: 'TOTALIZER',
