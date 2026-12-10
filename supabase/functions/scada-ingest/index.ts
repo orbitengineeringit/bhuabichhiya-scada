@@ -105,11 +105,14 @@ const PT_TO_PUMP: Record<string, string> = {
 
 const OHT_ALIASES: ReadonlyArray<[string, string]> = [
   ["LT", "LEVEL"],
+  ["LT_LEVEL", "LEVEL"],
   ["LT_LEVEL1", "LEVEL"],
   ["LT_LEVEL_PER1", "LEVEL"],
   ["PT", "PT_01"],
   ["PRESSURE", "PT_01"],
   ["FLOW_IN", "FLOW"],
+  ["FLOW RATE", "FLOW"],
+  ["FLOW_RATE", "FLOW"],
   ["FLOW RATE1", "FLOW"],
   ["FLOW_RATE1", "FLOW"],
   ["FLOW_TOTALIZER", "TOTALIZER"],
