@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useScada } from '@/contexts/ScadaContext';
+import { useScada, TagData } from '@/contexts/ScadaContext';
+import { getTagConnection, isTagLive } from '@/hooks/useTagConnection';
 import StatusBar from '@/components/StatusBar';
 import InstrumentCard from '@/components/InstrumentCard';
 import SortableCardGrid, { SortableItem } from '@/components/SortableCardGrid';
@@ -47,15 +48,26 @@ const OhtTankIcon: React.FC<{ colorHsl: string; label: string }> = ({ colorHsl, 
   </svg>
 );
 
-const OhtSubsection: React.FC<{ config: OhtConfig; tags: any[]; viewMode: 'cards' | 'process' }> = ({ config, tags, viewMode }) => {
-  const findTag = (id: string) => tags.find((t: any) => t.id === id);
+const OhtSubsection: React.FC<{ config: OhtConfig; tags: TagData[]; viewMode: 'cards' | 'process' }> = ({ config, tags, viewMode }) => {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setTick((t) => (t + 1) % 1_000_000), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const findTag = (id: string) => tags.find((t) => t.id === id);
 
-  const sensorIds = useMemo(() => config.sensors.filter(s => !s.notInstalled).map(s => s.id), [config.sensors, config.groupKey]);
+  const sensorIds = useMemo(() => config.sensors.filter(s => !s.notInstalled).map(s => s.id), [config.sensors]);
   const sensorMap = useMemo(() => {
     const map: Record<string, BuaBicchiyaSensor> = {};
     config.sensors.forEach(s => { map[s.id] = s; });
     return map;
-  }, [config.groupKey]);
+  }, [config.sensors]);
+
+  const installedTags = sensorIds.map(findTag).filter((t): t is TagData => Boolean(t));
+  const connections = installedTags.map((t) => getTagConnection(t));
+  const isOnline = installedTags.some((t) => isTagLive(t));
+  const hasFreshConnection = connections.some((c) => c === 'connected' || c === 'inactive');
+  const isStale = isOnline && !hasFreshConnection;
 
   return (
     <div className={`mb-4 rounded-2xl border ${config.borderColor} ${config.bgColor} p-3 sm:p-4 relative overflow-hidden transition-all duration-300 hover:shadow-lg`}>
@@ -67,8 +79,24 @@ const OhtSubsection: React.FC<{ config: OhtConfig; tags: any[]; viewMode: 'cards
         </div>
         <div>
           <h3 className="text-lg font-bold text-foreground flex items-center gap-2">
-            <div className={`w-3 h-3 rounded-full ${config.color} pulse-live`} />
+            {isOnline && !isStale ? (
+              <div className={`w-3 h-3 rounded-full ${config.color} pulse-live`} />
+            ) : isStale ? (
+              <div className="w-3 h-3 rounded-full bg-amber-500" />
+            ) : (
+              <div className="w-3 h-3 rounded-full bg-destructive/60" />
+            )}
             {config.title}
+            {isStale && (
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md tracking-wider bg-amber-500/15 text-amber-500 border border-amber-500/30">
+                STALE
+              </span>
+            )}
+            {!isOnline && (
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md tracking-wider bg-destructive/15 text-destructive border border-destructive/30">
+                OFF
+              </span>
+            )}
           </h3>
           <p className="text-xs text-muted-foreground">{config.capacity}</p>
         </div>

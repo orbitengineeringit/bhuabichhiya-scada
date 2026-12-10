@@ -188,7 +188,9 @@ export const VALID_OHT_KEYS = [
   'LT', 'LEVEL',
   'FLOW', 'FLOW_IN', 'FLOW_OUT',
   'FCV',
-  'TOTALIZER', 'FLOW_TOTALIZER'
+  'TOTALIZER', 'FLOW_TOTALIZER',
+  // New OHT RTU keys (r_data names)
+  'LT_level1', 'LT_level_per1', 'Pressure', 'totalizer1', 'flow rate1', 'flow_rate1',
 ];
 export const VALID_INTAKE_KEYS = ['PT_01', 'PT_02', 'PT_03', 'PT_COM', 'LEVEL', 'FLOW', 'TOTALIZER', 'FLOW_TOTALIZER', 'KW'];
 export const VALID_WTP_KEYS = [
@@ -246,17 +248,29 @@ export const normalizeWtpMqttKey = (key: string): string => {
   return WTP_MQTT_KEY_MAP[key.trim().toUpperCase()] ?? key;
 };
 
+const OHT_MQTT_KEY_MAP: Record<string, string> = {
+  LT: 'LEVEL',
+  LEVEL: 'LEVEL',
+  LT_LEVEL1: 'LEVEL',
+  LT_LEVEL_PER1: 'LEVEL',
+  PT: 'PT_01',
+  PT_01: 'PT_01',
+  PRESSURE: 'PT_01',
+  FLOW: 'FLOW',
+  FLOW_IN: 'FLOW',
+  'FLOW RATE1': 'FLOW',
+  FLOW_RATE1: 'FLOW',
+  FLOW_TOTALIZER: 'TOTALIZER',
+  TOTALIZER: 'TOTALIZER',
+  TOTALIZER1: 'TOTALIZER',
+  FLOW_OUT: 'FLOW_OUT',
+  FCV: 'FCV',
+};
+
 /**
  * Normalizes incoming MQTT tag keys for OHT stations (handling both legacy and new RTU formats).
  */
 export const normalizeOhtMqttKey = (key: string): string => {
-  const upper = key.toUpperCase();
-  if (upper === 'LT' || upper === 'LEVEL') return 'LEVEL';
-  if (upper === 'PT' || upper === 'PT_01') return 'PT_01';
-  if (upper === 'FLOW' || upper === 'FLOW_IN') return 'FLOW';
-  if (upper === 'FLOW_TOTALIZER' || upper === 'TOTALIZER') return 'TOTALIZER';
-  if (upper === 'FLOW_OUT') return 'FLOW_OUT';
-  if (upper === 'FCV') return 'FCV';
-  return key;
+  return OHT_MQTT_KEY_MAP[key.trim().toUpperCase()] ?? key;
 };
 
