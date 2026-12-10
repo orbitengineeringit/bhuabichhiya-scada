@@ -310,3 +310,148 @@ Deno.test("fingerprintProcessValues is stable across WTP r_data metadata changes
   );
   assert.equal(await fp(faultedActiveTag), undefined);
 });
+
+const oht1Aliases = new Map([
+  ["LEVEL", "OHT1-LT"],
+  ["LT", "OHT1-LT"],
+  ["LT_LEVEL1", "OHT1-LT"],
+  ["LT_LEVEL_PER1", "OHT1-LT"],
+  ["PT_01", "OHT1-PT"],
+  ["PT", "OHT1-PT"],
+  ["PRESSURE", "OHT1-PT"],
+  ["FLOW", "OHT1-Flow-IN"],
+  ["FLOW_IN", "OHT1-Flow-IN"],
+  ["FLOW RATE1", "OHT1-Flow-IN"],
+  ["FLOW_RATE1", "OHT1-Flow-IN"],
+  ["TOTALIZER", "OHT1-Totalizer"],
+  ["FLOW_TOTALIZER", "OHT1-Totalizer"],
+  ["TOTALIZER1", "OHT1-Totalizer"],
+]);
+
+const EXACT_OHT1_PAYLOAD =
+  '{"params":{"dir":"up","id":"00601926072200007056","r_data":[{"name":"LT_level1","value":"100","err":"0"},{"name":"Pressure","value":"1","err":"0"},{"name":"totalizer1","value":"22153","err":"0"},{"name":"flow rate1","value":"0.0282545","err":"0"}]}}';
+
+Deno.test("parses exact Orbit/BICHIYA/OHT01/0000000001 params.r_data payload into canonical OHT1 tags", () => {
+  const aliasesWithParams = new Map(oht1Aliases);
+  aliasesWithParams.set("PARAMS", "shouldNotMatch");
+  const tokens = new Map<string, string>();
+  const readings = parseMqttReadings(
+    EXACT_OHT1_PAYLOAD,
+    aliasesWithParams,
+    (key) => key.trim().toUpperCase(),
+    undefined,
+    tokens,
+  );
+  assert.deepEqual(
+    { ...readings },
+    {
+      "OHT1-LT": 100,
+      "OHT1-PT": 1,
+      "OHT1-Totalizer": 22153,
+      "OHT1-Flow-IN": 0.0282545,
+    },
+  );
+  assert.equal(Object.hasOwn(readings, "shouldNotMatch"), false);
+  assert.equal(tokens.get("OHT1-LT"), '"100"');
+  assert.equal(tokens.get("OHT1-PT"), '"1"');
+  assert.equal(tokens.get("OHT1-Totalizer"), '"22153"');
+  assert.equal(tokens.get("OHT1-Flow-IN"), '"0.0282545"');
+
+  const defensiveReadings = parseMqttReadings(
+    '{"params":{"r_data":[{"name":" LT_level_per1 ","value":"84.5","err":"0"},{"name":"FLOW_RATE1","value":"12.5","err":"0"}]}}',
+    oht1Aliases,
+    (key) => key.trim().toUpperCase(),
+  );
+  assert.deepEqual(
+    { ...defensiveReadings },
+    {
+      "OHT1-LT": 84.5,
+      "OHT1-Flow-IN": 12.5,
+    },
+  );
+});
+
+Deno.test("handles non-zero OHT1 r_data err flags as null faults without rawTokens", () => {
+  const faultPayload = JSON.stringify({
+    params: {
+      dir: "up",
+      id: "00601926072200007056",
+      r_data: [
+        { name: "LT_level1", value: "100", err: "0" },
+        { name: "Pressure", value: "1", err: "2" },
+        { name: "totalizer1", value: "22153", err: "" },
+        { name: "flow rate1", value: "0", err: "1" },
+      ],
+    },
+  });
+  const tokens = new Map<string, string>();
+  const readings = parseMqttReadings(
+    faultPayload,
+    oht1Aliases,
+    (key) => key.trim().toUpperCase(),
+    undefined,
+    tokens,
+  );
+  assert.deepEqual(
+    { ...readings },
+    {
+      "OHT1-LT": 100,
+      "OHT1-PT": null,
+      "OHT1-Totalizer": 22153,
+      "OHT1-Flow-IN": null,
+    },
+  );
+  assert.equal(tokens.has("OHT1-PT"), false);
+  assert.equal(tokens.has("OHT1-Flow-IN"), false);
+  assert.equal(tokens.get("OHT1-LT"), '"100"');
+  assert.equal(tokens.get("OHT1-Totalizer"), '"22153"');
+});
+
+Deno.test("fingerprintProcessValues is stable across OHT1 r_data metadata changes and matches active OHT1 config tags", async () => {
+  const oht1Station = alertConfig.stations.find((s) => s.id === "oht1");
+  assert.ok(oht1Station);
+  assert.equal(oht1Station.tags["OHT1-Flow-OUT"].mode, "intentionally_off");
+  assert.equal(oht1Station.tags["OHT1-FCV"].mode, "intentionally_off");
+
+  const activeTags = Object.entries(oht1Station.tags)
+    .filter(([, tag]) => tag.mode !== "intentionally_off")
+    .map(([id]) => id);
+
+  async function fp(packet: string) {
+    const tokens = new Map<string, string>();
+    parseMqttReadings(
+      packet,
+      oht1Aliases,
+      (key) => key.trim().toUpperCase(),
+      undefined,
+      tokens,
+    );
+    return await fingerprintProcessValues(activeTags, tokens);
+  }
+
+  const first = await fp(EXACT_OHT1_PAYLOAD);
+  assert.match(first ?? "", /^[0-9a-f]{64}$/);
+
+  const reorderedSameValues = JSON.stringify({
+    params: {
+      dir: "down",
+      id: "99999999999999999999",
+      r_data: [
+        { name: "flow rate1", value: "0.0282545", err: "0" },
+        { name: "totalizer1", value: "22153", err: "0" },
+        { name: "Pressure", value: "1", err: "0" },
+        { name: "LT_level1", value: "100", err: "0" },
+      ],
+    },
+  });
+  assert.equal(first, await fp(reorderedSameValues));
+
+  const changedLexeme = EXACT_OHT1_PAYLOAD.replace('"100"', '"100.0"');
+  assert.notEqual(first, await fp(changedLexeme));
+
+  const faultedActiveTag = EXACT_OHT1_PAYLOAD.replace(
+    '{"name":"flow rate1","value":"0.0282545","err":"0"}',
+    '{"name":"flow rate1","value":"0.0282545","err":"1"}',
+  );
+  assert.equal(await fp(faultedActiveTag), undefined);
+});

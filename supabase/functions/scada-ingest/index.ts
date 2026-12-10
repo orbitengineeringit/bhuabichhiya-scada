@@ -103,6 +103,19 @@ const PT_TO_PUMP: Record<string, string> = {
   "WTP-PT1": "WTP-Pump1", "WTP-PT2": "WTP-Pump2", "WTP-PT3": "WTP-Pump3", "WTP-PT4": "WTP-Pump4",
 };
 
+const OHT_ALIASES: ReadonlyArray<[string, string]> = [
+  ["LT", "LEVEL"],
+  ["LT_LEVEL1", "LEVEL"],
+  ["LT_LEVEL_PER1", "LEVEL"],
+  ["PT", "PT_01"],
+  ["PRESSURE", "PT_01"],
+  ["FLOW_IN", "FLOW"],
+  ["FLOW RATE1", "FLOW"],
+  ["FLOW_RATE1", "FLOW"],
+  ["FLOW_TOTALIZER", "TOTALIZER"],
+  ["TOTALIZER1", "TOTALIZER"],
+];
+
 const WTP_ALIASES: ReadonlyArray<[string, string]> = [
   ["LT_LEVEL_PER1", "WTP-LT-CW"],
   ["FLOW_RATE1", "WTP-Flow-IN"],
@@ -153,12 +166,12 @@ function readEngineeringValues(
   rawTokens?: Map<string, string>,
 ) {
   const caseInsensitive = target.section === "oht" || target.section === "wtp";
-  const normalizeKey = caseInsensitive ? (key: string) => key.toUpperCase() : undefined;
+  const normalizeKey = caseInsensitive ? (key: string) => key.trim().toUpperCase() : undefined;
   const aliases = new Map(SENSORS.filter((sensor) =>
     sensor.section === target.section && sensor.subsection === target.subsection && sensor.mqttKey
   ).map((sensor) => [normalizeKey ? normalizeKey(sensor.mqttKey) : sensor.mqttKey, sensor.id]));
   if (target.section === "oht") {
-    for (const [alias, key] of [["LT", "LEVEL"], ["PT", "PT_01"], ["FLOW_IN", "FLOW"], ["FLOW_TOTALIZER", "TOTALIZER"]]) {
+    for (const [alias, key] of OHT_ALIASES) {
       const id = aliases.get(key);
       if (id) aliases.set(alias, id);
     }
