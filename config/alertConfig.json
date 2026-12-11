@@ -282,7 +282,7 @@
           "label": "Inlet Flow (m³/hr)",
           "mode": "intermittent_or_standby",
           "minValid": 0,
-          "maxValid": 50,
+          "maxValid": 200,
           "analog": true
         },
         "OHT1-Flow-OUT": {
@@ -333,7 +333,7 @@
           "label": "Inlet Flow (m³/hr)",
           "mode": "intermittent_or_standby",
           "minValid": 0,
-          "maxValid": 50,
+          "maxValid": 200,
           "analog": true
         },
         "OHT2-Flow-OUT": {
@@ -384,7 +384,7 @@
           "label": "Inlet Flow (m³/hr)",
           "mode": "intermittent_or_standby",
           "minValid": 0,
-          "maxValid": 50,
+          "maxValid": 200,
           "analog": true
         },
         "OHT3-Flow-OUT": {

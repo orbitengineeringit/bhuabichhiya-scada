@@ -606,3 +606,191 @@ Deno.test("fingerprintProcessValues is stable across OHT2 r_data metadata change
   );
   assert.equal(await fp(faultedActiveTag), undefined);
 });
+
+const oht3Aliases = new Map([
+  ["LEVEL", "OHT3-LT"],
+  ["LT", "OHT3-LT"],
+  ["LT_LEVEL", "OHT3-LT"],
+  ["LT_LEVEL1", "OHT3-LT"],
+  ["LT_LEVEL_PER1", "OHT3-LT"],
+  ["PT_01", "OHT3-PT"],
+  ["PT", "OHT3-PT"],
+  ["PRESSURE", "OHT3-PT"],
+  ["FLOW", "OHT3-Flow-IN"],
+  ["FLOW_IN", "OHT3-Flow-IN"],
+  ["FLOW RATE", "OHT3-Flow-IN"],
+  ["FLOW_RATE", "OHT3-Flow-IN"],
+  ["FLOW RATE1", "OHT3-Flow-IN"],
+  ["FLOW_RATE1", "OHT3-Flow-IN"],
+  ["TOTALIZER", "OHT3-Totalizer"],
+  ["FLOW_TOTALIZER", "OHT3-Totalizer"],
+  ["TOTALIZER1", "OHT3-Totalizer"],
+]);
+
+const EXACT_OHT3_PAYLOAD =
+  '{"params":{"dir":"up","id":"00601926072200003472","r_data":[{"name":"LT_Level","value":"81","err":"0"},{"name":"Pressure","value":"10","err":"0"},{"name":"Flow_Rate","value":"51.2235","err":"0"},{"name":"Totalizer1","value":"102338","err":"0"}]}}';
+
+Deno.test("parses exact Orbit/BICHIYA/OHT03/0000000001 params.r_data payload into canonical OHT3 tags", () => {
+  const aliasesWithParams = new Map(oht3Aliases);
+  aliasesWithParams.set("PARAMS", "shouldNotMatch");
+  const tokens = new Map<string, string>();
+  const readings = parseMqttReadings(
+    EXACT_OHT3_PAYLOAD,
+    aliasesWithParams,
+    (key) => key.trim().toUpperCase(),
+    undefined,
+    tokens,
+  );
+  assert.deepEqual(
+    { ...readings },
+    {
+      "OHT3-LT": 81,
+      "OHT3-PT": 10,
+      "OHT3-Flow-IN": 51.2235,
+      "OHT3-Totalizer": 102338,
+    },
+  );
+  assert.equal(Object.hasOwn(readings, "shouldNotMatch"), false);
+  assert.equal(tokens.get("OHT3-LT"), '"81"');
+  assert.equal(tokens.get("OHT3-PT"), '"10"');
+  assert.equal(tokens.get("OHT3-Flow-IN"), '"51.2235"');
+  assert.equal(tokens.get("OHT3-Totalizer"), '"102338"');
+});
+
+Deno.test("handles non-zero OHT3 r_data err flags as null faults without rawTokens", () => {
+  const faultPayload = JSON.stringify({
+    params: {
+      dir: "up",
+      id: "00601926072200003472",
+      r_data: [
+        { name: "LT_Level", value: "81", err: "0" },
+        { name: "Pressure", value: "10", err: "2" },
+        { name: "Flow_Rate", value: "51.2235", err: "1" },
+        { name: "Totalizer1", value: "102338", err: "" },
+      ],
+    },
+  });
+  const tokens = new Map<string, string>();
+  const readings = parseMqttReadings(
+    faultPayload,
+    oht3Aliases,
+    (key) => key.trim().toUpperCase(),
+    undefined,
+    tokens,
+  );
+  assert.deepEqual(
+    { ...readings },
+    {
+      "OHT3-LT": 81,
+      "OHT3-PT": null,
+      "OHT3-Flow-IN": null,
+      "OHT3-Totalizer": 102338,
+    },
+  );
+  assert.equal(tokens.has("OHT3-PT"), false);
+  assert.equal(tokens.has("OHT3-Flow-IN"), false);
+  assert.equal(tokens.get("OHT3-LT"), '"81"');
+  assert.equal(tokens.get("OHT3-Totalizer"), '"102338"');
+});
+
+Deno.test("fingerprintProcessValues is stable across OHT3 r_data metadata changes and matches active OHT3 config tags", async () => {
+  const oht3Station = alertConfig.stations.find((s) => s.id === "oht3");
+  assert.ok(oht3Station);
+  assert.equal(oht3Station.tags["OHT3-Flow-OUT"].mode, "intentionally_off");
+  assert.equal(oht3Station.tags["OHT3-FCV"].mode, "intentionally_off");
+
+  const activeTags = Object.entries(oht3Station.tags)
+    .filter(([, tag]) => tag.mode !== "intentionally_off")
+    .map(([id]) => id);
+
+  async function fp(packet: string) {
+    const tokens = new Map<string, string>();
+    parseMqttReadings(
+      packet,
+      oht3Aliases,
+      (key) => key.trim().toUpperCase(),
+      undefined,
+      tokens,
+    );
+    return await fingerprintProcessValues(activeTags, tokens);
+  }
+
+  const first = await fp(EXACT_OHT3_PAYLOAD);
+  assert.match(first ?? "", /^[0-9a-f]{64}$/);
+
+  const reorderedSameValues = JSON.stringify({
+    params: {
+      dir: "down",
+      id: "99999999999999999999",
+      r_data: [
+        { name: "Totalizer1", value: "102338", err: "0" },
+        { name: "Flow_Rate", value: "51.2235", err: "0" },
+        { name: "Pressure", value: "10", err: "0" },
+        { name: "LT_Level", value: "81", err: "0" },
+      ],
+    },
+  });
+  assert.equal(first, await fp(reorderedSameValues));
+
+  const changedLexeme = EXACT_OHT3_PAYLOAD.replace('"81"', '"81.0"');
+  assert.notEqual(first, await fp(changedLexeme));
+
+  const faultedActiveTag = EXACT_OHT3_PAYLOAD.replace(
+    '{"name":"Flow_Rate","value":"51.2235","err":"0"}',
+    '{"name":"Flow_Rate","value":"51.2235","err":"1"}',
+  );
+  assert.equal(await fp(faultedActiveTag), undefined);
+});
+
+Deno.test("recordObservation treats OHT3-Flow-IN 51.2235 and OHT3-PT 10 as valid with zero faults under 200 m3/hr ceiling", () => {
+  for (const [stationId, tagId] of [
+    ["oht1", "OHT1-Flow-IN"],
+    ["oht2", "OHT2-Flow-IN"],
+    ["oht3", "OHT3-Flow-IN"],
+  ] as const) {
+    const station = alertConfig.stations.find((s) => s.id === stationId);
+    assert.ok(station);
+    assert.equal(station.tags[tagId].maxValid, 200);
+  }
+
+  const oht3Station = alertConfig.stations.find((s) => s.id === "oht3")!;
+  const readings = parseMqttReadings(
+    EXACT_OHT3_PAYLOAD,
+    oht3Aliases,
+    (key) => key.trim().toUpperCase(),
+  );
+  const evidence = recordObservation(
+    oht3Station,
+    alertConfig.settings,
+    emptyStationEvidence(),
+    {
+      stationId: "oht3",
+      receivedAt: MINUTE,
+      retained: false,
+      readings,
+    },
+  );
+  assert.deepEqual(evidence.faults, {});
+  assert.deepEqual(evidence.readings, {
+    "OHT3-LT": 81,
+    "OHT3-PT": 10,
+    "OHT3-Flow-IN": 51.2235,
+    "OHT3-Totalizer": 102338,
+  });
+
+  const overCeiling = recordObservation(
+    oht3Station,
+    alertConfig.settings,
+    evidence,
+    {
+      stationId: "oht3",
+      receivedAt: 2 * MINUTE,
+      retained: false,
+      readings: { ...readings, "OHT3-Flow-IN": 200.1 },
+    },
+  );
+  assert.equal(
+    overCeiling.faults["OHT3-Flow-IN"]?.reason,
+    "above valid maximum (200)",
+  );
+});
