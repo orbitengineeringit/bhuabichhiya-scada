@@ -69,7 +69,7 @@ const SENSORS: Sensor[] = [
   { id: "INT-PT1", mqttKey: "PT_01", label: "Pressure 1 (PT)", unit: "Bar", min: 0, max: 10, section: "intake", instrumentType: "pt" },
   { id: "INT-PT2", mqttKey: "PT_02", label: "Pressure 2 (PT)", unit: "Bar", min: 0, max: 10, section: "intake", instrumentType: "pt" },
   { id: "INT-CombinedPT", mqttKey: "PT_03", label: "Combined Pressure (P1+P2)", unit: "Bar", min: 0, max: 10, section: "intake", instrumentType: "combined_pt" },
-  { id: "INT-LT", mqttKey: "LEVEL", label: "Level (LT)", unit: "Meter", min: 0, max: 7, section: "intake", instrumentType: "lt" },
+  { id: "INT-LT", mqttKey: "LEVEL", label: "Level (LT)", unit: "%", min: 0, max: 100, section: "intake", instrumentType: "lt" },
   { id: "INT-Flow", mqttKey: "FLOW", label: "Flow Meter", unit: "m³/hr", min: 0, max: 200, section: "intake", instrumentType: "flow" },
   { id: "INT-Totalizer", mqttKey: "TOTALIZER", label: "Totalizer", unit: "m³", min: 0, max: 999999, section: "intake", instrumentType: "totalizer" },
   { id: "INT-KW", mqttKey: "KW", label: "Energy Meter", unit: "kW", min: 0, max: 100, section: "intake", instrumentType: "kw" },
@@ -117,6 +117,21 @@ const OHT_ALIASES: ReadonlyArray<[string, string]> = [
   ["FLOW_RATE1", "FLOW"],
   ["FLOW_TOTALIZER", "TOTALIZER"],
   ["TOTALIZER1", "TOTALIZER"],
+];
+
+const INTAKE_ALIASES: ReadonlyArray<[string, string]> = [
+  ["LEVEL", "INT-LT"],
+  ["PT_01", "INT-PT1"],
+  ["PT_02", "INT-PT2"],
+  ["PT_03", "INT-CombinedPT"],
+  ["PT_COM", "INT-CombinedPT"],
+  ["RATE_RATE1", "INT-Flow"],
+  ["FLOW", "INT-Flow"],
+  ["FLOW_IN", "INT-Flow"],
+  ["TOTALIZER", "INT-Totalizer"],
+  ["TOTALIZER1", "INT-Totalizer"],
+  ["FLOW_TOTALIZER", "INT-Totalizer"],
+  ["KW", "INT-KW"],
 ];
 
 const WTP_ALIASES: ReadonlyArray<[string, string]> = [
@@ -168,7 +183,7 @@ function readEngineeringValues(
   extraAliases?: Map<string, string>,
   rawTokens?: Map<string, string>,
 ) {
-  const caseInsensitive = target.section === "oht" || target.section === "wtp";
+  const caseInsensitive = target.section === "oht" || target.section === "wtp" || target.section === "intake";
   const normalizeKey = caseInsensitive ? (key: string) => key.trim().toUpperCase() : undefined;
   const aliases = new Map(SENSORS.filter((sensor) =>
     sensor.section === target.section && sensor.subsection === target.subsection && sensor.mqttKey
@@ -180,6 +195,10 @@ function readEngineeringValues(
     }
   } else if (target.section === "wtp") {
     for (const [alias, id] of WTP_ALIASES) {
+      aliases.set(alias, id);
+    }
+  } else if (target.section === "intake") {
+    for (const [alias, id] of INTAKE_ALIASES) {
       aliases.set(alias, id);
     }
   }
@@ -354,7 +373,10 @@ function queueAlertEvidence(
         ),
       ];
       const aliases = new Map(extraTags.filter((tag): tag is string => !!tag).map((tag) => [
-        packet.section === "oht" || packet.section === "wtp" ? tag.toUpperCase() : tag, tag,
+        packet.section === "oht" || packet.section === "wtp" || packet.section === "intake"
+          ? tag.trim().toUpperCase()
+          : tag,
+        tag,
       ]));
       const tokens = new Map<string, string>();
       const readings = readEngineeringValues(packet.payload, packet, aliases, tokens);

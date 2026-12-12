@@ -209,3 +209,51 @@ Deno.test("all 5 stations offline returns null payload so sync is skipped", () =
     oht3: false,
   });
 });
+
+Deno.test("Intake RTU values (INT-LT = 75%, INT-Flow = 68.1977, INT-PT1 = 0) pass direct level to Garud and offline Intake sends 0", () => {
+  const intakeOnlyLatest = collectFreshReadings([
+    { tag_id: TAG.intake.lt, value: 75, timestamp: freshTs },
+    { tag_id: TAG.intake.flow, value: 68.1977, timestamp: freshTs },
+    { tag_id: TAG.intake.pt, value: 0, timestamp: freshTs },
+  ], nowMs);
+
+  const liveRes = buildGarudPayload(cfg, intakeOnlyLatest, now);
+  assert.deepEqual(liveRes.liveStations, {
+    intake: true,
+    wtp: false,
+    oht1: false,
+    oht2: false,
+    oht3: false,
+  });
+  assert.ok(liveRes.payload);
+  const liveIntake = liveRes.payload.intake as Record<string, unknown>;
+  assert.equal(liveIntake.intakeWellLevel_mtr, 75);
+  assert.equal(liveIntake.outletFlow_mld, Number((68.1977 * 0.024).toFixed(4)));
+  assert.equal(liveIntake.headerActualPressure, 0);
+  const livePumps = liveRes.payload.intakePumps as Array<Record<string, unknown>>;
+  assert.equal(livePumps[0].actualPressure, 0);
+
+  // When Intake is stale/offline while another station is live, Intake must send 0s.
+  const intakeOfflineLatest = collectFreshReadings([
+    { tag_id: TAG.intake.lt, value: 75, timestamp: staleTs },
+    { tag_id: TAG.intake.flow, value: 68.1977, timestamp: staleTs },
+    { tag_id: TAG.intake.pt, value: 10, timestamp: staleTs },
+    { tag_id: TAG.wtp.cwr, value: 62, timestamp: freshTs },
+  ], nowMs);
+
+  const offlineRes = buildGarudPayload(cfg, intakeOfflineLatest, now);
+  assert.deepEqual(offlineRes.liveStations, {
+    intake: false,
+    wtp: true,
+    oht1: false,
+    oht2: false,
+    oht3: false,
+  });
+  assert.ok(offlineRes.payload);
+  const offlineIntake = offlineRes.payload.intake as Record<string, unknown>;
+  assert.equal(offlineIntake.intakeWellLevel_mtr, 0);
+  assert.equal(offlineIntake.outletFlow_mld, 0);
+  assert.equal(offlineIntake.headerActualPressure, 0);
+  const offlinePumps = offlineRes.payload.intakePumps as Array<Record<string, unknown>>;
+  assert.equal(offlinePumps[0].actualPressure, 0);
+});

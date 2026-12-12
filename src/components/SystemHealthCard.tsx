@@ -78,8 +78,8 @@ const SystemHealthCard: React.FC<SystemHealthCardProps> = memo(({ section }) => 
 
   stats.ltTags.forEach(lt => {
     const online = getTagConnection(lt) !== 'no-data';
-    const ltUnit = lt.unit === 'Meter' ? 'm' : (lt.unit || (lt.id.includes('INT') ? 'm' : '%'));
-    const ltMax = lt.max || (lt.id.includes('INT') ? 7 : 100);
+    const ltUnit = lt.unit === 'Meter' ? 'm' : (lt.unit || '%');
+    const ltMax = lt.max || 100;
     sensorRows.push({ label: lt.label.replace(' (LT)', ''), value: lt.value, max: ltMax, unit: ltUnit, color: 'hsl(var(--accent))', online });
   });
 

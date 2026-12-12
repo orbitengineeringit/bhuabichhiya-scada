@@ -794,3 +794,276 @@ Deno.test("recordObservation treats OHT3-Flow-IN 51.2235 and OHT3-PT 10 as valid
     "above valid maximum (200)",
   );
 });
+
+const intakeAliases = new Map([
+  ["LEVEL", "INT-LT"],
+  ["PT_01", "INT-PT1"],
+  ["PT_02", "INT-PT2"],
+  ["PT_03", "INT-CombinedPT"],
+  ["PT_COM", "INT-CombinedPT"],
+  ["RATE_RATE1", "INT-Flow"],
+  ["FLOW", "INT-Flow"],
+  ["FLOW_IN", "INT-Flow"],
+  ["TOTALIZER", "INT-Totalizer"],
+  ["TOTALIZER1", "INT-Totalizer"],
+  ["FLOW_TOTALIZER", "INT-Totalizer"],
+  ["KW", "INT-KW"],
+]);
+
+const EXACT_INTAKE_PAYLOAD =
+  '{"params":{"dir":"up","id":"00601926072200003818","r_data":[{"name":"Level","value":"75","err":"0"},{"name":"PT_01","value":"0","err":"0"},{"name":"PT_02","value":"10","err":"0"},{"name":"PT_03","value":"0","err":"0"},{"name":"Rate_Rate1","value":"68.1977","err":"0"},{"name":"Totalizer","value":"392","err":"0"}]}}';
+
+Deno.test("parses exact Orbit/BICHIYA/INTAKE/0000000001 params.r_data payload and legacy Intake keys into canonical tags", () => {
+  const aliasesWithParams = new Map(intakeAliases);
+  aliasesWithParams.set("PARAMS", "shouldNotMatch");
+  const tokens = new Map<string, string>();
+  const readings = parseMqttReadings(
+    EXACT_INTAKE_PAYLOAD,
+    aliasesWithParams,
+    (key) => key.trim().toUpperCase(),
+    undefined,
+    tokens,
+  );
+  assert.deepEqual(
+    { ...readings },
+    {
+      "INT-LT": 75,
+      "INT-PT1": 0,
+      "INT-PT2": 10,
+      "INT-CombinedPT": 0,
+      "INT-Flow": 68.1977,
+      "INT-Totalizer": 392,
+    },
+  );
+  assert.equal(Object.hasOwn(readings, "shouldNotMatch"), false);
+  assert.equal(tokens.get("INT-LT"), '"75"');
+  assert.equal(tokens.get("INT-PT1"), '"0"');
+  assert.equal(tokens.get("INT-PT2"), '"10"');
+  assert.equal(tokens.get("INT-CombinedPT"), '"0"');
+  assert.equal(tokens.get("INT-Flow"), '"68.1977"');
+  assert.equal(tokens.get("INT-Totalizer"), '"392"');
+
+  // Legacy Intake keys and whitespace/case variations resolve identically.
+  const legacyReadings = parseMqttReadings(
+    '{" Level ": "64.5", "pt_01": 1.8, "pt_02": 0, "pt_com": 1.85, "flow_in": "52.4", "flow_totalizer": "1024", "kw": "14.2"}',
+    intakeAliases,
+    (key) => key.trim().toUpperCase(),
+  );
+  assert.deepEqual(
+    { ...legacyReadings },
+    {
+      "INT-LT": 64.5,
+      "INT-PT1": 1.8,
+      "INT-PT2": 0,
+      "INT-CombinedPT": 1.85,
+      "INT-Flow": 52.4,
+      "INT-Totalizer": 1024,
+      "INT-KW": 14.2,
+    },
+  );
+
+  const rDataLegacy = parseMqttReadings(
+    '{"params":{"r_data":[{"name":"LEVEL","value":"80","err":"0"},{"name":"PT_COM","value":"2.5","err":"0"},{"name":"FLOW","value":"70","err":"0"},{"name":"totalizer1","value":"500","err":"0"}]}}',
+    intakeAliases,
+    (key) => key.trim().toUpperCase(),
+  );
+  assert.deepEqual(
+    { ...rDataLegacy },
+    {
+      "INT-LT": 80,
+      "INT-CombinedPT": 2.5,
+      "INT-Flow": 70,
+      "INT-Totalizer": 500,
+    },
+  );
+});
+
+Deno.test("handles non-zero Intake r_data err flags as null faults without rawTokens and guards duplicate collisions", () => {
+  const faultPayload = JSON.stringify({
+    params: {
+      dir: "up",
+      id: "00601926072200003818",
+      r_data: [
+        { name: "Level", value: "75", err: "0" },
+        { name: "PT_01", value: "0", err: "1" },
+        { name: "PT_02", value: "10", err: "" },
+        { name: "Rate_Rate1", value: "68.1977", err: 2 },
+        { name: "Totalizer", value: "392", err: "0" },
+      ],
+    },
+  });
+  const tokens = new Map<string, string>();
+  const readings = parseMqttReadings(
+    faultPayload,
+    intakeAliases,
+    (key) => key.trim().toUpperCase(),
+    undefined,
+    tokens,
+  );
+  assert.deepEqual(
+    { ...readings },
+    {
+      "INT-LT": 75,
+      "INT-PT1": null,
+      "INT-PT2": 10,
+      "INT-Flow": null,
+      "INT-Totalizer": 392,
+    },
+  );
+  assert.equal(tokens.has("INT-PT1"), false);
+  assert.equal(tokens.has("INT-Flow"), false);
+  assert.equal(tokens.get("INT-LT"), '"75"');
+  assert.equal(tokens.get("INT-PT2"), '"10"');
+  assert.equal(tokens.get("INT-Totalizer"), '"392"');
+
+  // Duplicate canonical tag collision across r_data aliases drops the tag and token.
+  const collisionPayload = JSON.stringify({
+    params: {
+      r_data: [
+        { name: "Rate_Rate1", value: "68.1977", err: "0" },
+        { name: "FLOW_IN", value: "68.0", err: "0" },
+        { name: "Level", value: "75", err: "0" },
+      ],
+    },
+  });
+  const collisionTokens = new Map<string, string>();
+  const collisionReadings = parseMqttReadings(
+    collisionPayload,
+    intakeAliases,
+    (key) => key.trim().toUpperCase(),
+    undefined,
+    collisionTokens,
+  );
+  assert.deepEqual({ ...collisionReadings }, { "INT-LT": 75 });
+  assert.equal(collisionTokens.has("INT-Flow"), false);
+});
+
+Deno.test("fingerprintProcessValues is stable across Intake r_data metadata changes and matches active Intake config tags", async () => {
+  const intakeStation = alertConfig.stations.find((s) => s.id === "intake");
+  assert.ok(intakeStation);
+  assert.equal(intakeStation.tags["INT-KW"].mode, "intentionally_off");
+
+  const activeTags = Object.entries(intakeStation.tags)
+    .filter(([, tag]) => tag.mode !== "intentionally_off")
+    .map(([id]) => id);
+
+  async function fp(packet: string) {
+    const tokens = new Map<string, string>();
+    parseMqttReadings(
+      packet,
+      intakeAliases,
+      (key) => key.trim().toUpperCase(),
+      undefined,
+      tokens,
+    );
+    return await fingerprintProcessValues(activeTags, tokens);
+  }
+
+  const first = await fp(EXACT_INTAKE_PAYLOAD);
+  assert.match(first ?? "", /^[0-9a-f]{64}$/);
+
+  const reorderedSameValues = JSON.stringify({
+    params: {
+      dir: "down",
+      id: "99999999999999999999",
+      r_data: [
+        { name: "Totalizer", value: "392", err: "0" },
+        { name: "Rate_Rate1", value: "68.1977", err: "0" },
+        { name: "PT_03", value: "0", err: "0" },
+        { name: "PT_02", value: "10", err: "0" },
+        { name: "PT_01", value: "0", err: "0" },
+        { name: "Level", value: "75", err: "0" },
+      ],
+    },
+  });
+  assert.equal(first, await fp(reorderedSameValues));
+
+  const changedLexeme = EXACT_INTAKE_PAYLOAD.replace('"75"', '"75.0"');
+  assert.notEqual(first, await fp(changedLexeme));
+
+  const faultedActiveTag = EXACT_INTAKE_PAYLOAD.replace(
+    '{"name":"Rate_Rate1","value":"68.1977","err":"0"}',
+    '{"name":"Rate_Rate1","value":"68.1977","err":"1"}',
+  );
+  assert.equal(await fp(faultedActiveTag), undefined);
+});
+
+Deno.test("recordObservation treats Intake Level 75%, PT_02 10, Rate_Rate1 68.1977, Totalizer 392 as valid with zero faults", () => {
+  const intakeStation = alertConfig.stations.find((s) => s.id === "intake");
+  assert.ok(intakeStation);
+  assert.equal(intakeStation.tags["INT-LT"].label, "Intake Level (%)");
+  assert.equal(intakeStation.tags["INT-LT"].minValid, 0);
+  assert.equal(intakeStation.tags["INT-LT"].maxValid, 100);
+  assert.deepEqual(intakeStation.pumps["INT-Pump1"], {
+    label: "VT Pump 1",
+    mode: "intermittent_or_standby",
+    type: "pt_driven",
+    pressureTag: "INT-PT1",
+    runningAbove: 1.5,
+  });
+  assert.deepEqual(intakeStation.pumps["INT-Pump2"], {
+    label: "VT Pump 2",
+    mode: "intermittent_or_standby",
+    type: "pt_driven",
+    pressureTag: "INT-PT2",
+    runningAbove: 1.5,
+  });
+
+  const readings = parseMqttReadings(
+    EXACT_INTAKE_PAYLOAD,
+    intakeAliases,
+    (key) => key.trim().toUpperCase(),
+  );
+  const evidence = recordObservation(
+    intakeStation,
+    alertConfig.settings,
+    emptyStationEvidence(),
+    {
+      stationId: "intake",
+      receivedAt: MINUTE,
+      retained: false,
+      readings,
+    },
+  );
+  assert.deepEqual(evidence.faults, {});
+  assert.deepEqual(evidence.readings, {
+    "INT-LT": 75,
+    "INT-PT1": 0,
+    "INT-PT2": 10,
+    "INT-CombinedPT": 0,
+    "INT-Flow": 68.1977,
+    "INT-Totalizer": 392,
+  });
+
+  const overCeiling = recordObservation(
+    intakeStation,
+    alertConfig.settings,
+    evidence,
+    {
+      stationId: "intake",
+      receivedAt: 2 * MINUTE,
+      retained: false,
+      readings: { ...readings, "INT-LT": 100.1 },
+    },
+  );
+  assert.equal(
+    overCeiling.faults["INT-LT"]?.reason,
+    "above valid maximum (100)",
+  );
+
+  const belowFloor = recordObservation(
+    intakeStation,
+    alertConfig.settings,
+    evidence,
+    {
+      stationId: "intake",
+      receivedAt: 3 * MINUTE,
+      retained: false,
+      readings: { ...readings, "INT-LT": -0.1 },
+    },
+  );
+  assert.equal(
+    belowFloor.faults["INT-LT"]?.reason,
+    "below valid minimum (0)",
+  );
+});

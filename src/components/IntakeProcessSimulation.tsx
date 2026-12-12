@@ -47,9 +47,10 @@ const IntakeProcessSimulation: React.FC = () => {
   const pump2Running = pt2Live && pt2Val > 1.5;
 
   const levelMin = ltTag?.min ?? 0;
-  const levelMax = ltTag?.max ?? 7;
+  const levelMax = ltTag?.max ?? 100;
+  const levelSpan = levelMax - levelMin > 0 ? levelMax - levelMin : 100;
   const levelPercent = ltLive && ltTag
-    ? Math.min(100, Math.max(0, ((ltVal - levelMin) / (levelMax - levelMin)) * 100))
+    ? Math.min(100, Math.max(0, ((ltVal - levelMin) / levelSpan) * 100))
     : 0;
 
   const combinedPtLive = combinedPtFromTagLive || pt1Live || pt2Live;
@@ -711,7 +712,7 @@ const IntakeProcessSimulation: React.FC = () => {
         {renderPump(p1x, pump1Running, pt1Live, 'VT 01', 'left')}
         {renderPump(p2x, pump2Running, pt2Live, 'VT 02', 'right')}
 
-        {/* LT (0–7 m scale) */}
+        {/* LT (0–100% scale) */}
         {(() => {
           const lx = sR + 60, lt = sTop, lh = sH, fillH = (levelPercent / 100) * lh;
           const barW = 46, innerW = 42, center = lx + 23;
@@ -725,12 +726,12 @@ const IntakeProcessSimulation: React.FC = () => {
                   <animate attributeName="opacity" values="0.8;0.9;0.8" dur="3s" repeatCount="indefinite" />
                 </rect>
               )}
-              {[0, 1, 2, 3, 4, 5, 6, 7].map(m => {
-                const my = lt + lh - ((m - levelMin) / (levelMax - levelMin)) * lh;
+              {[0, 25, 50, 75, 100].map(pct => {
+                const my = lt + lh - (pct / 100) * lh;
                 return (
-                  <g key={m}>
+                  <g key={pct}>
                     <line x1={lx + barW} y1={my} x2={lx + barW + 8} y2={my} stroke="hsl(var(--muted-foreground))" strokeWidth="1.2" />
-                    <text x={lx + barW + 12} y={my + 3} textAnchor="start" fontSize="10" fill="hsl(var(--muted-foreground))" fontFamily="ui-monospace, monospace">{m}m</text>
+                    <text x={lx + barW + 12} y={my + 3} textAnchor="start" fontSize="10" fill="hsl(var(--muted-foreground))" fontFamily="ui-monospace, monospace">{pct}%</text>
                   </g>
                 );
               })}
@@ -740,7 +741,7 @@ const IntakeProcessSimulation: React.FC = () => {
               <text x={center} y={lt + lh + 24} textAnchor="middle" fontSize="18" fontWeight="800" fill={ltLive ? 'hsl(var(--foreground))' : 'hsl(var(--destructive))'} fontFamily="ui-monospace, monospace">
                 {ltLive ? ltVal.toFixed(1) : '--'}
               </text>
-              <text x={center} y={lt + lh + 40} textAnchor="middle" fontSize="12" fontWeight="700" fill="hsl(var(--muted-foreground))">{ltTag?.unit ?? 'Meter'}</text>
+              <text x={center} y={lt + lh + 40} textAnchor="middle" fontSize="12" fontWeight="700" fill="hsl(var(--muted-foreground))">{ltTag?.unit ?? '%'}</text>
               <text x={center} y={lt + lh + 58} textAnchor="middle" fontSize="13" fontWeight="800" fill="hsl(var(--muted-foreground))">Sump Level</text>
             </g>
           );

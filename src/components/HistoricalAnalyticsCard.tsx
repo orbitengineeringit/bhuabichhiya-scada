@@ -146,7 +146,7 @@ const HistoricalAnalyticsCard: React.FC<HistoricalAnalyticsCardProps> = memo(({ 
 
   // Get live tags for this section (excluding notInstalled sensors)
   const liveTags = section === 'intake' ? intakeTags : section === 'wtp' ? wtpTags : ohtTags;
-  const levelUnit = section === 'intake' ? 'm' : '%';
+  const levelUnit = '%';
 
   // Build live instrument summary (evaluated on each 1s tick)
   const installedTags = useMemo(() => liveTags.filter(t => !t.notInstalled), [liveTags]);

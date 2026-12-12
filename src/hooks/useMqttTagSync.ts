@@ -8,7 +8,7 @@ import { logError, logDebug, logWarn, logInfo } from '@/lib/errorLogger';
 import {
   ALL_OHT_SENSORS, INTAKE_SENSORS, WTP_SENSORS, ALL_SENSORS,
   VALID_OHT_KEYS, VALID_INTAKE_KEYS, VALID_WTP_KEYS,
-  BuaBicchiyaSensor, PT_TO_PUMP_MAP, normalizeOhtMqttKey, normalizeWtpMqttKey,
+  BuaBicchiyaSensor, PT_TO_PUMP_MAP, normalizeOhtMqttKey, normalizeWtpMqttKey, normalizeIntakeMqttKey,
 } from '@/config/buaBicchiyaSensors';
 import { OFFLINE_AFTER_MS } from '@/hooks/useTagConnection';
 
@@ -274,7 +274,7 @@ export const useMqttTagSync = (
       try {
         const uncached = logsToWrite.filter(l => !tagConfigCache.current.has(`${l.section}-${l.tagId}`));
         if (uncached.length > 0) {
-          await Promise.all(uncached.map(l => ensureTagConfigExists(l.section as any, l.tagId)));
+          await Promise.all(uncached.map(l => ensureTagConfigExists(l.section, l.tagId)));
         }
         const logsToInsert = logsToWrite
           .filter(log => tagConfigCache.current.has(`${log.section}-${log.tagId}`))
@@ -330,6 +330,7 @@ export const useMqttTagSync = (
 
     const normalizeKeyForSection = (rawKey: string): string => {
       if (section === 'oht') return normalizeOhtMqttKey(rawKey);
+      if (section === 'intake') return normalizeIntakeMqttKey(rawKey);
       if (section === 'wtp') return normalizeWtpMqttKey(rawKey);
       return rawKey;
     };
@@ -461,7 +462,9 @@ export const useMqttTagSync = (
       latestValues.set(sensorId, displayValue);
 
       // --- MLTCV Layer 3: Level vs Flow Validation (Echo Jitter Protection) ---
-      if (sensor.instrumentType === 'lt' && prevVal !== null && existingTag.status === 'connected') {
+      const hasMeteredInflow =
+        sensorId === 'WTP-LT-CW' || (sensorId.startsWith('OHT') && sensorId.endsWith('-LT'));
+      if (hasMeteredInflow && prevVal !== null && existingTag.status === 'connected') {
         const levelDelta = displayValue - prevVal;
         if (levelDelta > 1.0) { // level rose by > 1.0%
           let isFlowActive = false;
@@ -1168,11 +1171,15 @@ export const useMqttTagSync = (
         // MLTCV Layer 3: Check Sump level to isolate empty sump shutdown (normal) vs closed valve fault
         let isSumpLow = false;
         if (section === 'intake') {
-          const sumpLevel = latestValues.get('INT-LT') || 0;
-          isSumpLow = sumpLevel < 1.05; // 15% of 7m range is 1.05m
+          const ltTag = tags.find(t => t.id === 'INT-LT');
+          const isLtAvailable = incomingSensorIds.has('INT-LT') || (ltTag && ltTag.status === 'connected');
+          const sumpLevel = latestValues.get('INT-LT') ?? 0;
+          isSumpLow = Boolean(isLtAvailable) && sumpLevel < 15.0; // 15% of 100%
         } else if (section === 'wtp') {
-          const sumpLevel = latestValues.get('WTP-LT-CW') || 0;
-          isSumpLow = sumpLevel < 15.0; // 15% of 100%
+          const ltTag = tags.find(t => t.id === 'WTP-LT-CW');
+          const isLtAvailable = incomingSensorIds.has('WTP-LT-CW') || (ltTag && ltTag.status === 'connected');
+          const sumpLevel = latestValues.get('WTP-LT-CW') ?? 0;
+          isSumpLow = Boolean(isLtAvailable) && sumpLevel < 15.0; // 15% of 100%
         }
         
         if (isSumpLow) {
@@ -1237,16 +1244,16 @@ export const useMqttTagSync = (
         alarmActiveSince.current.delete('INT-PTDiscrepancy');
       }
 
-      if (isFlowActive && ltTag && ltTag.status === 'connected' && level < 0.35) { // 5% of 7m is 0.35m
+      if (isFlowActive && ltTag && ltTag.status === 'connected' && level < 5.0) { // 5% of 100%
         const ltDiscKey = 'INT-LTDiscrepancy';
         const ltDiscStart = alarmActiveSince.current.get(ltDiscKey);
         if (!ltDiscStart) {
           alarmActiveSince.current.set(ltDiscKey, nowTime);
         } else if (nowTime - ltDiscStart > 30000) {
-          const msg = `Telemetry Fault: Intake Suction Level Discrepancy (Flow active ${flowVal.toFixed(1)} m³/hr, but level sensor reads near-empty ${level.toFixed(2)}m)`;
+          const msg = `Telemetry Fault: Intake Suction Level Discrepancy (Flow active ${flowVal.toFixed(1)} m³/hr, but level sensor reads near-empty ${level.toFixed(1)}%)`;
           addAlarm({
             tagId: 'INT-LT', tagConfigId: ltTag.dbId, label: 'Intake Level',
-            value: level, unit: 'm', type: 'Low', message: msg,
+            value: level, unit: '%', type: 'Low', message: msg,
             section: 'intake',
           });
         }

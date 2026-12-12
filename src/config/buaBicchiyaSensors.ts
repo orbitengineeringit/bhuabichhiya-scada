@@ -54,7 +54,7 @@ export const INTAKE_SENSORS: BuaBicchiyaSensor[] = [
   { id: 'INT-PT1', mqttKey: 'PT_01', label: 'Pressure 1 (PT)', unit: 'Bar', min: 0, max: 10, section: 'intake', type: 'analog', instrumentType: 'pt' },
   { id: 'INT-PT2', mqttKey: 'PT_02', label: 'Pressure 2 (PT)', unit: 'Bar', min: 0, max: 10, section: 'intake', type: 'analog', instrumentType: 'pt' },
   { id: 'INT-CombinedPT', mqttKey: 'PT_03', label: 'Combined Pressure (P1+P2)', unit: 'Bar', min: 0, max: 10, section: 'intake', type: 'analog', instrumentType: 'combined_pt' },
-  { id: 'INT-LT', mqttKey: 'LEVEL', label: 'Level (LT)', unit: 'Meter', min: 0, max: 7, section: 'intake', type: 'analog', instrumentType: 'lt' },
+  { id: 'INT-LT', mqttKey: 'LEVEL', label: 'Level (LT)', unit: '%', min: 0, max: 100, section: 'intake', type: 'analog', instrumentType: 'lt' },
   { id: 'INT-Flow', mqttKey: 'FLOW', label: 'Flow Meter', unit: 'm³/hr', min: 0, max: 200, section: 'intake', type: 'analog', instrumentType: 'flow' },
   { id: 'INT-Totalizer', mqttKey: 'TOTALIZER', label: 'Totalizer', unit: 'm³', min: 0, max: 999999, section: 'intake', type: 'totalizer', instrumentType: 'totalizer' },
   { id: 'INT-KW', mqttKey: 'KW', label: 'Energy Meter', unit: 'kW', min: 0, max: 100, section: 'intake', type: 'analog', instrumentType: 'kw', notInstalled: true },
@@ -192,7 +192,12 @@ export const VALID_OHT_KEYS = [
   // New OHT RTU keys (r_data names)
   'LT_level1', 'LT_level_per1', 'LT_Level', 'Pressure', 'totalizer1', 'Totalizer1', 'Totalizer', 'flow rate1', 'flow_rate1', 'Flow Rate', 'Flow_Rate',
 ];
-export const VALID_INTAKE_KEYS = ['PT_01', 'PT_02', 'PT_03', 'PT_COM', 'LEVEL', 'FLOW', 'TOTALIZER', 'FLOW_TOTALIZER', 'KW'];
+export const VALID_INTAKE_KEYS = [
+  'PT_01', 'PT_02', 'PT_03', 'PT_COM',
+  'LEVEL', 'FLOW', 'FLOW_IN', 'TOTALIZER', 'TOTALIZER1', 'FLOW_TOTALIZER', 'KW',
+  // New Intake RTU keys (r_data names)
+  'Level', 'Rate_Rate1', 'Totalizer',
+];
 export const VALID_WTP_KEYS = [
   'CWR_LEVEL', 'BW_LEVEL',
   'PT_01', 'PT_02', 'PT_03', 'CWR_PT_04', 'CWR_PT_05', 'CWR_PT_06',
@@ -275,5 +280,27 @@ const OHT_MQTT_KEY_MAP: Record<string, string> = {
  */
 export const normalizeOhtMqttKey = (key: string): string => {
   return OHT_MQTT_KEY_MAP[key.trim().toUpperCase()] ?? key;
+};
+
+export const INTAKE_MQTT_KEY_MAP: Record<string, string> = {
+  LEVEL: 'LEVEL',
+  PT_01: 'PT_01',
+  PT_02: 'PT_02',
+  PT_03: 'PT_03',
+  PT_COM: 'PT_03',
+  RATE_RATE1: 'FLOW',
+  FLOW: 'FLOW',
+  FLOW_IN: 'FLOW',
+  TOTALIZER: 'TOTALIZER',
+  TOTALIZER1: 'TOTALIZER',
+  FLOW_TOTALIZER: 'TOTALIZER',
+  KW: 'KW',
+};
+
+/**
+ * Normalizes incoming MQTT tag keys for Intake (handling new RTU names, legacy aliases, and canonical keys).
+ */
+export const normalizeIntakeMqttKey = (key: string): string => {
+  return INTAKE_MQTT_KEY_MAP[key.trim().toUpperCase()] ?? key;
 };
 
