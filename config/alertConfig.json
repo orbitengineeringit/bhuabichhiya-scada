@@ -45,10 +45,10 @@
           "analog": true
         },
         "INT-LT": {
-          "label": "Intake Level (m)",
+          "label": "Intake Level (%)",
           "mode": "always_active",
           "minValid": 0,
-          "maxValid": 7,
+          "maxValid": 100,
           "analog": true
         },
         "INT-Flow": {
