@@ -115,19 +115,45 @@ MiniBarChart.displayName = 'MiniBarChart';
 const LiveInstrumentRow: React.FC<{ label: string; value: number; unit: string; connection: ConnectionState; color: string }> = memo(({ label, value, unit, connection, color }) => {
   const isLive = connection !== 'no-data';
   const isStale = connection === 'stale';
-  const isZero = value === 0 && isLive;
+  const isZero = connection === 'inactive';
+
+  const dotCls =
+    connection === 'connected'
+      ? 'bg-success animate-pulse'
+      : isZero
+        ? 'bg-sky-500'
+        : isStale
+          ? 'bg-amber-500'
+          : 'bg-destructive/50';
+
+  const pillCls =
+    connection === 'connected'
+      ? 'bg-success/10 text-success'
+      : isZero
+        ? 'bg-sky-500/15 text-sky-500'
+        : isStale
+          ? 'bg-amber-500/15 text-amber-500'
+          : 'bg-destructive/10 text-destructive';
+
+  const pillLabel =
+    connection === 'connected'
+      ? 'LIVE'
+      : isZero
+        ? 'ZERO'
+        : isStale
+          ? 'STALE'
+          : 'OFF';
+
   return (
     <div className="flex items-center gap-2 py-1.5 px-2 rounded-lg hover:bg-muted/20 transition-colors">
-      <div className={`w-2 h-2 rounded-full shrink-0 ${isStale ? 'bg-warning' : isLive ? 'bg-success animate-pulse' : 'bg-muted-foreground/30'}`} />
+      <div className={`w-2 h-2 rounded-full shrink-0 ${dotCls}`} />
       <span className="text-[10px] font-bold text-muted-foreground flex-1 truncate">{label}</span>
-      <span className="text-xs font-mono font-bold tabular-nums" style={{ color: isLive ? color : 'hsl(var(--muted-foreground))' }}>
+      <span className="text-xs font-mono font-bold tabular-nums" style={{ color: isStale ? 'rgb(245 158 11)' : isLive ? color : 'hsl(var(--muted-foreground))' }}>
         {isLive ? value.toFixed(1) : '--'}
       </span>
       <span className="text-[9px] text-muted-foreground">{unit}</span>
-      <span className={`text-[8px] px-1.5 py-0.5 rounded-full font-bold ${
-        isStale ? 'bg-warning/15 text-warning' : isLive ? 'bg-success/10 text-success' : 'bg-muted/50 text-muted-foreground'
-      }`}>
-        {isStale ? 'STALE' : isLive ? (isZero ? 'ZERO' : 'LIVE') : 'OFF'}
+      <span className={`text-[8px] px-1.5 py-0.5 rounded-full font-bold ${pillCls}`}>
+        {pillLabel}
       </span>
     </div>
   );

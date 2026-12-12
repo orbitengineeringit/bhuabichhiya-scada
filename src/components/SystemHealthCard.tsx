@@ -1,7 +1,8 @@
 import React, { memo, useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useScada } from '@/contexts/ScadaContext';
-import { getTagConnection } from '@/hooks/useTagConnection';
+import { ConnectionState, getTagConnection } from '@/hooks/useTagConnection';
+import { summarizeTagGroup } from '@/components/tagFreshness';
 import { ShieldCheck, Wifi, Activity, Zap, Gauge, BarChart3 } from 'lucide-react';
 
 interface SystemHealthCardProps {
@@ -24,6 +25,7 @@ const SystemHealthCard: React.FC<SystemHealthCardProps> = memo(({ section }) => 
 
   const tags = section === 'intake' ? intakeTags : wtpTags;
   const installedTags = useMemo(() => tags.filter(t => !t.notInstalled), [tags]);
+  const freshness = summarizeTagGroup(installedTags);
 
   const analog = installedTags.filter(t => t.sensorType === 'analog');
   const digital = installedTags.filter(t => t.sensorType === 'digital');
@@ -69,41 +71,41 @@ const SystemHealthCard: React.FC<SystemHealthCardProps> = memo(({ section }) => 
   const healthColor = healthPct >= 75 ? 'success' : healthPct >= 40 ? 'warning' : 'destructive';
 
   // Build sensor rows for the bar chart
-  const sensorRows: { label: string; value: number; max: number; unit: string; color: string; online: boolean }[] = [];
+  const sensorRows: { label: string; value: number; max: number; unit: string; color: string; online: boolean; conn: ConnectionState }[] = [];
 
   stats.ptTags.forEach(pt => {
-    const online = getTagConnection(pt) !== 'no-data';
-    sensorRows.push({ label: pt.label.replace(' (PT)', ''), value: pt.value, max: pt.max || 10, unit: pt.unit || 'Bar', color: 'hsl(var(--primary))', online });
+    const conn = getTagConnection(pt);
+    sensorRows.push({ label: pt.label.replace(' (PT)', ''), value: pt.value, max: pt.max || 10, unit: pt.unit || 'Bar', color: 'hsl(var(--primary))', online: conn !== 'no-data', conn });
   });
 
   stats.ltTags.forEach(lt => {
-    const online = getTagConnection(lt) !== 'no-data';
+    const conn = getTagConnection(lt);
     const ltUnit = lt.unit === 'Meter' ? 'm' : (lt.unit || '%');
     const ltMax = lt.max || 100;
-    sensorRows.push({ label: lt.label.replace(' (LT)', ''), value: lt.value, max: ltMax, unit: ltUnit, color: 'hsl(var(--accent))', online });
+    sensorRows.push({ label: lt.label.replace(' (LT)', ''), value: lt.value, max: ltMax, unit: ltUnit, color: 'hsl(var(--accent))', online: conn !== 'no-data', conn });
   });
 
   if (stats.flowTag) {
-    const online = getTagConnection(stats.flowTag) !== 'no-data';
-    sensorRows.push({ label: 'Flow', value: stats.flowTag.value, max: stats.flowTag.max || 200, unit: stats.flowTag.unit || 'm³/hr', color: 'hsl(var(--success))', online });
+    const conn = getTagConnection(stats.flowTag);
+    sensorRows.push({ label: 'Flow', value: stats.flowTag.value, max: stats.flowTag.max || 200, unit: stats.flowTag.unit || 'm³/hr', color: 'hsl(var(--success))', online: conn !== 'no-data', conn });
   }
 
   if (stats.kwTag) {
-    const online = getTagConnection(stats.kwTag) !== 'no-data';
-    sensorRows.push({ label: 'Energy', value: stats.kwTag.value, max: stats.kwTag.max || 100, unit: stats.kwTag.unit || 'kW', color: 'hsl(38, 92%, 50%)', online });
+    const conn = getTagConnection(stats.kwTag);
+    sensorRows.push({ label: 'Energy', value: stats.kwTag.value, max: stats.kwTag.max || 100, unit: stats.kwTag.unit || 'kW', color: 'hsl(38, 92%, 50%)', online: conn !== 'no-data', conn });
   }
 
   if (stats.phTag) {
-    const online = getTagConnection(stats.phTag) !== 'no-data';
-    sensorRows.push({ label: 'pH', value: stats.phTag.value, max: 14, unit: 'pH', color: 'hsl(142, 71%, 45%)', online });
+    const conn = getTagConnection(stats.phTag);
+    sensorRows.push({ label: 'pH', value: stats.phTag.value, max: 14, unit: 'pH', color: 'hsl(142, 71%, 45%)', online: conn !== 'no-data', conn });
   }
   if (stats.taTag) {
-    const online = getTagConnection(stats.taTag) !== 'no-data';
-    sensorRows.push({ label: 'Turbidity', value: stats.taTag.value, max: 100, unit: 'NTU', color: 'hsl(38, 92%, 50%)', online });
+    const conn = getTagConnection(stats.taTag);
+    sensorRows.push({ label: 'Turbidity', value: stats.taTag.value, max: 100, unit: 'NTU', color: 'hsl(38, 92%, 50%)', online: conn !== 'no-data', conn });
   }
   if (stats.clTag) {
-    const online = getTagConnection(stats.clTag) !== 'no-data';
-    sensorRows.push({ label: 'Chlorine', value: stats.clTag.value, max: 5, unit: 'mg/L', color: 'hsl(199, 89%, 48%)', online });
+    const conn = getTagConnection(stats.clTag);
+    sensorRows.push({ label: 'Chlorine', value: stats.clTag.value, max: 5, unit: 'mg/L', color: 'hsl(199, 89%, 48%)', online: conn !== 'no-data', conn });
   }
 
   return (
@@ -135,7 +137,8 @@ const SystemHealthCard: React.FC<SystemHealthCardProps> = memo(({ section }) => 
                 {healthPct.toFixed(0)}%
               </div>
               <div className="text-[10px] text-muted-foreground mt-0.5 font-medium">
-                {stats.totalOnline}/{stats.total} Online
+                {stats.totalOnline}/{stats.total}{' '}
+                {freshness.isStale ? 'Stale' : freshness.isZeroOnly ? 'Zero' : 'Online'}
               </div>
             </div>
 
@@ -171,10 +174,18 @@ const SystemHealthCard: React.FC<SystemHealthCardProps> = memo(({ section }) => 
             <div className="space-y-2">
               {sensorRows.map((row, i) => {
                 const pct = row.online && row.max > 0 ? Math.min(Math.max((row.value / row.max) * 100, 0), 100) : 0;
+                const dotCls =
+                  row.conn === 'connected'
+                    ? 'bg-success'
+                    : row.conn === 'inactive'
+                      ? 'bg-sky-500'
+                      : row.conn === 'stale'
+                        ? 'bg-amber-500'
+                        : 'bg-muted-foreground/30';
                 return (
                   <div key={i} className="flex items-center gap-2">
                     <div className="flex items-center gap-1 w-[70px] shrink-0">
-                      <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${row.online ? 'bg-success' : 'bg-muted-foreground/30'}`} />
+                      <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}`} />
                       <span className="text-[9px] font-bold text-muted-foreground truncate">{row.label}</span>
                     </div>
                     <div className="flex-1 h-2 bg-muted/30 rounded-full overflow-hidden">
@@ -182,11 +193,11 @@ const SystemHealthCard: React.FC<SystemHealthCardProps> = memo(({ section }) => 
                         className="h-full rounded-full transition-all duration-500"
                         style={{
                           width: row.online ? `${Math.max(pct, 1)}%` : '0%',
-                          backgroundColor: row.online ? row.color : 'hsl(var(--muted-foreground) / 0.2)',
+                          backgroundColor: row.conn === 'stale' ? 'rgb(245 158 11)' : row.online ? row.color : 'hsl(var(--muted-foreground) / 0.2)',
                         }}
                       />
                     </div>
-                    <span className="text-[9px] font-mono font-bold text-foreground tabular-nums w-[50px] text-right shrink-0">
+                    <span className={`text-[9px] font-mono font-bold tabular-nums w-[58px] text-right shrink-0 ${row.conn === 'stale' ? 'text-amber-500' : 'text-foreground'}`}>
                       {row.online ? (
                         <>
                           {row.value.toFixed(1)} <span className="text-muted-foreground text-[8px]">{row.unit}</span>

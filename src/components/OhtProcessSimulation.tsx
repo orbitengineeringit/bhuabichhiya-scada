@@ -14,11 +14,11 @@ interface CircularGaugeProps {
   label: string;
   unit: string;
   isLive?: boolean;
+  isStale?: boolean;
 }
 
-const CircularGauge: React.FC<CircularGaugeProps> = ({ cx, cy, r, value, min, max, label, unit, isLive = true }) => {
-  const [val, setVal] = useState(value);
-  useEffect(() => { setVal(value); }, [value]);
+const CircularGauge: React.FC<CircularGaugeProps> = ({ cx, cy, r, value, min, max, label, unit, isLive = true, isStale = false }) => {
+  const val = value;
 
   const pNorm = isLive ? Math.max(0, Math.min(1, (val - min) / (max - min))) : 0;
   const percentage = pNorm * 100;
@@ -92,10 +92,15 @@ const CircularGauge: React.FC<CircularGaugeProps> = ({ cx, cy, r, value, min, ma
       <rect x={cx - (r > 45 ? 40 : 30)} y={cy - r - (r > 45 ? 30 : 25)} width={r > 45 ? 80 : 60} height={r > 45 ? 22 : 18} rx="4" fill="hsl(var(--card))" stroke="hsl(var(--border))" strokeWidth="1" />
       <text x={cx} y={cy - r - (r > 45 ? 14 : 12)} textAnchor="middle" fontSize={r > 45 ? 12 : 10} fontWeight="900" fill="hsl(var(--foreground))" letterSpacing="0.5px text-transform uppercase">{label}</text>
 
-      <rect x={cx - (r > 45 ? 36 : 28)} y={cy + r + 10} width={r > 45 ? 72 : 56} height={r > 45 ? 28 : 24} rx="5" fill="hsl(var(--secondary))" stroke="hsl(var(--border))" strokeWidth="1" />
-      <text x={cx} y={cy + r + (r > 45 ? 30 : 27)} textAnchor="middle" fontSize={r > 45 ? 15 : 13} fontWeight="800" fill={isLive ? 'hsl(var(--foreground))' : 'hsl(var(--destructive))'} fontFamily="ui-monospace, monospace">
+      <rect x={cx - (r > 45 ? 36 : 28)} y={cy + r + 10} width={r > 45 ? 72 : 56} height={r > 45 ? 28 : 24} rx="5" fill="hsl(var(--secondary))" stroke={isLive && isStale ? '#f59e0b' : 'hsl(var(--border))'} strokeWidth={isLive && isStale ? '1.5' : '1'} />
+      <text x={cx} y={cy + r + (r > 45 ? 30 : 27)} textAnchor="middle" fontSize={r > 45 ? 15 : 13} fontWeight="800" fill={!isLive ? 'hsl(var(--destructive))' : isStale ? '#f59e0b' : 'hsl(var(--foreground))'} fontFamily="ui-monospace, monospace">
         {isLive ? val.toFixed(1) : '--'} <tspan fontSize={r > 45 ? 10 : 8} fill="hsl(var(--muted-foreground))">{unit}</tspan>
       </text>
+      {isLive && isStale && (
+        <text x={cx} y={cy + r + (r > 45 ? 49 : 44)} textAnchor="middle" fontSize="9" fontWeight="800" fill="#f59e0b" letterSpacing="0.8px">
+          STALE
+        </text>
+      )}
     </g>
   );
 };
@@ -116,21 +121,29 @@ const OhtProcessSimulation: React.FC<OhtProcessSimulationProps> = ({ sensors, ta
   const getTag = (mqttKey: string) => tags.find(t => t.id === sensors.find(s => s.mqttKey === mqttKey)?.id);
 
   const ltTag = getTag('LEVEL');
-  const ltLive = getTagConnection(ltTag) !== 'no-data';
+  const ltConn = getTagConnection(ltTag);
+  const ltLive = ltConn !== 'no-data';
+  const ltStale = ltConn === 'stale';
   const ltVal = ltLive ? (ltTag?.value || 0) : 0;
 
   const ptTag = getTag('PT_01');
-  const ptLive = getTagConnection(ptTag) !== 'no-data';
+  const ptConn = getTagConnection(ptTag);
+  const ptLive = ptConn !== 'no-data';
+  const ptStale = ptConn === 'stale';
 
   const fInTag = getTag('FLOW');
-  const fInLive = getTagConnection(fInTag) !== 'no-data';
+  const fInConn = getTagConnection(fInTag);
+  const fInLive = fInConn !== 'no-data';
+  const fInStale = fInConn === 'stale';
 
   const fOutTag = getTag('FLOW_OUT');
   const fOutLive = !fOutTag?.notInstalled && getTagConnection(fOutTag) !== 'no-data';
 
   const totalizerSensor = sensors.find(s => s.instrumentType === 'totalizer');
   const totTag = totalizerSensor ? tags.find(t => t.id === totalizerSensor.id) : null;
-  const totLive = getTagConnection(totTag) !== 'no-data';
+  const totConn = getTagConnection(totTag);
+  const totLive = totConn !== 'no-data';
+  const totStale = totConn === 'stale';
 
   const ptVal = ptLive ? (ptTag?.value || 0) : 0;
   const fInVal = fInLive ? (fInTag?.value || 0) : 0;
@@ -204,12 +217,14 @@ const OhtProcessSimulation: React.FC<OhtProcessSimulationProps> = ({ sensors, ta
   const levelPct = ltLive ? Math.min(100, Math.max(0, ltVal)) : 0;
   const statusColor = !ltLive
     ? 'hsl(var(--destructive))'
-    : levelPct >= 70
-      ? 'hsl(var(--success))'
-      : levelPct >= 40
-        ? 'hsl(var(--warning))'
-        : 'hsl(var(--destructive))';
-  const statusText = !ltLive ? 'OFF' : levelPct >= 70 ? 'GOOD' : levelPct >= 40 ? 'MEDIUM' : levelPct > 0 ? 'LOW' : 'EMPTY';
+    : ltStale
+      ? '#f59e0b'
+      : levelPct >= 70
+        ? 'hsl(var(--success))'
+        : levelPct >= 40
+          ? 'hsl(var(--warning))'
+          : 'hsl(var(--destructive))';
+  const statusText = !ltLive ? 'OFF' : ltStale ? 'STALE' : levelPct >= 70 ? 'GOOD' : levelPct >= 40 ? 'MEDIUM' : levelPct > 0 ? 'LOW' : 'EMPTY';
 
   // Side gauge bar dimensions
   const gaugeX = tcx + tw / 2 + 30;
@@ -444,20 +459,24 @@ const OhtProcessSimulation: React.FC<OhtProcessSimulationProps> = ({ sensors, ta
 
                 <rect x={efmX - 45} y={hTop + 30} width={90} height={40} rx="4" fill="hsl(var(--secondary))" stroke="hsl(var(--border))" strokeWidth="1" />
                 <rect x={efmX - 42} y={hTop + 33} width={84} height={34} rx="3" fill="hsl(142 71% 45% / 0.1)" />
-                <text x={efmX} y={hTop + 57} textAnchor="middle" fill={fInLive ? 'hsl(var(--foreground))' : 'hsl(var(--destructive))'} style={{ fontSize: '18px', fontFamily: "ui-monospace, monospace", fontWeight: 800 }}>{fInLive ? fInVal.toFixed(2) : '--'}</text>
+                <text x={efmX} y={hTop + 57} textAnchor="middle" fill={!fInLive ? 'hsl(var(--destructive))' : fInStale ? '#f59e0b' : 'hsl(var(--foreground))'} style={{ fontSize: '18px', fontFamily: "ui-monospace, monospace", fontWeight: 800 }}>{fInLive ? fInVal.toFixed(2) : '--'}</text>
 
                 <rect x={efmX - nW / 2} y={hTop + 16 + hH} width={nW} height={efmY - (hTop + 16 + hH) - 10} fill="#64748b" stroke="#475569" strokeWidth="1" />
                 <rect x={efmX - nW / 2 - 6} y={efmY - 16} width={nW + 12} height={10} rx={3} fill={pVDark} stroke={pVDark} strokeWidth="1.5" />
 
                 <g>
-                  <rect x={efmX - 95} y={efmY + 40} width={190} height={95} rx={12} fill="hsl(199 89% 48% / 0.06)" stroke="hsl(199 89% 48% / 0.5)" strokeWidth="1.5" style={{ filter: 'drop-shadow(0 6px 10px rgba(0,0,0,0.12))' }} />
-                  <text x={efmX} y={efmY + 61} textAnchor="middle" fontSize="13" fontWeight="800" fill="hsl(199 89% 55%)" letterSpacing="1px">FLOW RATE</text>
-                  <text x={efmX} y={efmY + 87} textAnchor="middle" fontSize="26" fontWeight="900" fill={fInLive ? 'hsl(var(--foreground))' : 'hsl(var(--destructive))'} fontFamily="ui-monospace">{fInLive ? fInVal.toFixed(1) : '--'} <tspan fontSize="13" fill="hsl(var(--muted-foreground))" fontWeight="600">m³/h</tspan></text>
+                  <rect x={efmX - 95} y={efmY + 40} width={190} height={95} rx={12} fill="hsl(199 89% 48% / 0.06)" stroke={fInLive && fInStale ? '#f59e0b' : 'hsl(199 89% 48% / 0.5)'} strokeWidth="1.5" style={{ filter: 'drop-shadow(0 6px 10px rgba(0,0,0,0.12))' }} />
+                  <text x={efmX} y={efmY + 61} textAnchor="middle" fontSize="13" fontWeight="800" fill={fInLive && fInStale ? '#f59e0b' : 'hsl(199 89% 55%)'} letterSpacing="1px">
+                    {fInLive && fInStale ? 'FLOW RATE (STALE)' : 'FLOW RATE'}
+                  </text>
+                  <text x={efmX} y={efmY + 87} textAnchor="middle" fontSize="26" fontWeight="900" fill={!fInLive ? 'hsl(var(--destructive))' : fInStale ? '#f59e0b' : 'hsl(var(--foreground))'} fontFamily="ui-monospace">{fInLive ? fInVal.toFixed(1) : '--'} <tspan fontSize="13" fill="hsl(var(--muted-foreground))" fontWeight="600">m³/h</tspan></text>
 
                   <rect x={efmX - 75} y={efmY + 99} width={150} height="7" rx="3" fill="hsl(199 89% 48% / 0.2)" />
                   <rect x={efmX - 75} y={efmY + 99} width={150 * Math.min(1, fInVal / 50)} height="7" rx="3" fill="hsl(199 89% 48%)" className="transition-all duration-500" />
 
-                  <text x={efmX} y={efmY + 123} textAnchor="middle" fontSize="12" fontWeight="800" fill={totLive ? 'hsl(199 89% 55% / 0.8)' : 'hsl(var(--destructive))'}>TOTALIZER: {totLive ? `${totVal.toLocaleString()} m³` : '-- m³'}</text>
+                  <text x={efmX} y={efmY + 123} textAnchor="middle" fontSize="12" fontWeight="800" fill={!totLive ? 'hsl(var(--destructive))' : totStale ? '#f59e0b' : 'hsl(199 89% 55% / 0.8)'}>
+                    TOTALIZER: {totLive ? `${totVal.toLocaleString()} m³${totStale ? ' (STALE)' : ''}` : '-- m³'}
+                  </text>
                 </g>
               </g>
             );
@@ -467,7 +486,7 @@ const OhtProcessSimulation: React.FC<OhtProcessSimulationProps> = ({ sensors, ta
           <g>
             <path d={`M 500 ${pillarY + pillarH} L 500 ${pillarY + pillarH - 40}`} fill="none" stroke="#475569" strokeWidth="6" />
             <circle cx={500} cy={pillarY + pillarH} r="6" fill="#475569" />
-            <CircularGauge cx={500} cy={pillarY + pillarH - 100} r={55} value={ptVal} min={0} max={10} label="PT Inlet" unit="Bar" isLive={ptLive} />
+            <CircularGauge cx={500} cy={pillarY + pillarH - 100} r={55} value={ptVal} min={0} max={10} label="PT Inlet" unit="Bar" isLive={ptLive} isStale={ptStale} />
           </g>
 
         </svg>

@@ -42,7 +42,7 @@ const ScadaCard = forwardRef<HTMLDivElement, ScadaCardProps>(({ tag, section, in
     }
   }, [tag.value]);
 
-  // Single shared rule (see useTagConnection): 'connected' | 'no-data' | 'stale'.
+  // Single shared rule (see useTagConnection): 'connected' | 'inactive' | 'stale' | 'no-data'.
   const connectionStatus = useTagConnection(tag);
 
   const handleAlarmSettingsSave = (settings: AlarmSettings) => {
@@ -71,6 +71,12 @@ const ScadaCard = forwardRef<HTMLDivElement, ScadaCardProps>(({ tag, section, in
         return (
           <span className="status-indicator status-active">
             <Wifi className="w-3 h-3 text-success" />
+          </span>
+        );
+      case 'inactive':
+        return (
+          <span className="status-indicator bg-sky-500/10 text-sky-500">
+            <CircleSlash className="w-3 h-3" />
           </span>
         );
       case 'stale':

@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useScada, TagData } from '@/contexts/ScadaContext';
-import { getTagConnection, isTagLive } from '@/hooks/useTagConnection';
+import { formatLastSeen } from '@/hooks/useTagConnection';
+import { summarizeTagGroup } from '@/components/tagFreshness';
 import StatusBar from '@/components/StatusBar';
 import InstrumentCard from '@/components/InstrumentCard';
 import SortableCardGrid, { SortableItem } from '@/components/SortableCardGrid';
@@ -63,11 +64,15 @@ const OhtSubsection: React.FC<{ config: OhtConfig; tags: TagData[]; viewMode: 'c
     return map;
   }, [config.sensors]);
 
-  const installedTags = sensorIds.map(findTag).filter((t): t is TagData => Boolean(t));
-  const connections = installedTags.map((t) => getTagConnection(t));
-  const isOnline = installedTags.some((t) => isTagLive(t));
-  const hasFreshConnection = connections.some((c) => c === 'connected' || c === 'inactive');
-  const isStale = isOnline && !hasFreshConnection;
+  const installedTags = sensorIds.map(findTag).filter((t): t is TagData => Boolean(t) && !t.notInstalled);
+  const { state, latestTag } = summarizeTagGroup(installedTags);
+
+  const badge = (() => {
+    if (state === 'live') return { label: 'LIVE', dot: `${config.color} pulse-live`, cls: 'bg-success/15 text-success border border-success/30' };
+    if (state === 'zero') return { label: 'ZERO', dot: 'bg-sky-500', cls: 'bg-sky-500/15 text-sky-500 border border-sky-500/30' };
+    if (state === 'stale') return { label: 'STALE', dot: 'bg-amber-500', cls: 'bg-amber-500/15 text-amber-500 border border-amber-500/30' };
+    return { label: 'OFF', dot: 'bg-destructive/60', cls: 'bg-destructive/15 text-destructive border border-destructive/30' };
+  })();
 
   return (
     <div className={`mb-4 rounded-2xl border ${config.borderColor} ${config.bgColor} p-3 sm:p-4 relative overflow-hidden transition-all duration-300 hover:shadow-lg`}>
@@ -79,26 +84,15 @@ const OhtSubsection: React.FC<{ config: OhtConfig; tags: TagData[]; viewMode: 'c
         </div>
         <div>
           <h3 className="text-lg font-bold text-foreground flex items-center gap-2">
-            {isOnline && !isStale ? (
-              <div className={`w-3 h-3 rounded-full ${config.color} pulse-live`} />
-            ) : isStale ? (
-              <div className="w-3 h-3 rounded-full bg-amber-500" />
-            ) : (
-              <div className="w-3 h-3 rounded-full bg-destructive/60" />
-            )}
-            {config.title}
-            {isStale && (
-              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md tracking-wider bg-amber-500/15 text-amber-500 border border-amber-500/30">
-                STALE
-              </span>
-            )}
-            {!isOnline && (
-              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md tracking-wider bg-destructive/15 text-destructive border border-destructive/30">
-                OFF
-              </span>
-            )}
+            <div className={`w-3 h-3 rounded-full shrink-0 ${badge.dot}`} />
+            <span>{config.title}</span>
+            <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md tracking-wider ${badge.cls}`}>
+              {badge.label}
+            </span>
           </h3>
-          <p className="text-xs text-muted-foreground">{config.capacity}</p>
+          <p className="text-xs text-muted-foreground">
+            {config.capacity}{latestTag?.lastDataTime ? ` · ${formatLastSeen(latestTag)}` : ''}
+          </p>
         </div>
       </div>
 
@@ -124,34 +118,34 @@ const OhtSubsection: React.FC<{ config: OhtConfig; tags: TagData[]; viewMode: 'c
   );
 };
 
+const OHT_CONFIGS: OhtConfig[] = [
+  {
+    title: 'OHT-1 - WTP Campus', label: '#1', color: 'bg-primary', colorHsl: '199 89% 48%',
+    borderColor: 'border-primary/20', bgColor: 'bg-primary/[0.03]', iconBg: 'bg-primary/10',
+    sensors: OHT1_SENSORS, startIndex: 0, capacity: '4 instruments • PT, LT, Flow In, Totalizer',
+    groupKey: 'oht-1',
+  },
+  {
+    title: 'OHT-2 - Block Colony', label: '#2', color: 'bg-accent', colorHsl: '38 92% 50%',
+    borderColor: 'border-accent/20', bgColor: 'bg-accent/[0.03]', iconBg: 'bg-accent/10',
+    sensors: OHT2_SENSORS, startIndex: 5, capacity: '4 instruments • PT, LT, Flow In, Totalizer',
+    groupKey: 'oht-2',
+  },
+  {
+    title: 'OHT-3 - Bapa School', label: '#3', color: 'bg-success', colorHsl: '142 71% 45%',
+    borderColor: 'border-success/20', bgColor: 'bg-success/[0.03]', iconBg: 'bg-success/10',
+    sensors: OHT3_SENSORS, startIndex: 10, capacity: '4 instruments • PT, LT, Flow In, Totalizer',
+    groupKey: 'oht-3',
+  },
+];
+
 const OhtPage: React.FC = () => {
   const { ohtTags } = useScada();
   const navigate = useNavigate();
   const [viewMode, setViewMode] = useState<'cards' | 'process'>('cards');
 
-  const ohtConfigs: OhtConfig[] = [
-    {
-      title: 'OHT-1 - WTP Campus', label: '#1', color: 'bg-primary', colorHsl: '199 89% 48%',
-      borderColor: 'border-primary/20', bgColor: 'bg-primary/[0.03]', iconBg: 'bg-primary/10',
-      sensors: OHT1_SENSORS, startIndex: 0, capacity: '4 instruments • PT, LT, Flow In, Totalizer',
-      groupKey: 'oht-1',
-    },
-    {
-      title: 'OHT-2 - Block Colony', label: '#2', color: 'bg-accent', colorHsl: '38 92% 50%',
-      borderColor: 'border-accent/20', bgColor: 'bg-accent/[0.03]', iconBg: 'bg-accent/10',
-      sensors: OHT2_SENSORS, startIndex: 5, capacity: '4 instruments • PT, LT, Flow In, Totalizer',
-      groupKey: 'oht-2',
-    },
-    {
-      title: 'OHT-3 - Bapa School', label: '#3', color: 'bg-success', colorHsl: '142 71% 45%',
-      borderColor: 'border-success/20', bgColor: 'bg-success/[0.03]', iconBg: 'bg-success/10',
-      sensors: OHT3_SENSORS, startIndex: 10, capacity: '4 instruments • PT, LT, Flow In, Totalizer',
-      groupKey: 'oht-3',
-    },
-  ];
-
   const sections = useMemo(() => [
-    ...ohtConfigs.map((config, i) => ({
+    ...OHT_CONFIGS.map((config, i) => ({
       id: `oht-sec-${config.groupKey}`,
       content: (
         <div className="opacity-0 animate-fade-in" style={{ animationDelay: `${i * 100}ms` }}>

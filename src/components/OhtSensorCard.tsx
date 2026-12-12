@@ -43,7 +43,7 @@ const OhtSensorCard: React.FC<OhtSensorCardProps> = ({ tag, index }) => {
     }
   }, [tag.value]);
 
-  // Single shared rule (see useTagConnection): 'connected' | 'no-data' | 'stale'.
+  // Single shared rule (see useTagConnection): 'connected' | 'inactive' | 'stale' | 'no-data'.
   const connectionStatus = useTagConnection(tag);
 
   const handleAlarmSettingsSave = (settings: AlarmSettings) => {
@@ -72,6 +72,13 @@ const OhtSensorCard: React.FC<OhtSensorCardProps> = ({ tag, index }) => {
           <span className="status-indicator status-active">
             <Wifi className="w-3 h-3 text-success" />
             <span className="text-success">Connected</span>
+          </span>
+        );
+      case 'inactive':
+        return (
+          <span className="status-indicator bg-sky-500/10 text-sky-500 border-sky-500/30">
+            <CircleSlash className="w-3 h-3" />
+            <span>Zero</span>
           </span>
         );
       case 'stale':
