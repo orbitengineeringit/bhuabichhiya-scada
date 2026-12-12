@@ -78,38 +78,59 @@ Deno.test("all 5 stations live produces full Garud payload with fresh readings o
   assert.equal(ohts[2].inletFlow_mld, 1.2); // 50 * 0.024
 });
 
-Deno.test("OHT1-only live when WTP, Intake, OHT2, and OHT3 are offline sends { pumps: [], ohts: [oht1] }", () => {
+Deno.test("OHT2 & OHT3 live when Intake, WTP, and OHT1 are offline keeps full required schema with 0 for offline stations", () => {
   const latest = collectFreshReadings([
     { tag_id: TAG.intake.pt, value: 2.2, timestamp: staleTs },
     { tag_id: TAG.wtp.cwr, value: 55, timestamp: staleTs },
-    { tag_id: TAG.oht(1).lt, value: 4.2, timestamp: freshTs },
-    { tag_id: TAG.oht(2).lt, value: 3.0, timestamp: staleTs },
-    { tag_id: TAG.oht(3).pt, value: 1.5, timestamp: staleTs },
+    { tag_id: TAG.oht(1).lt, value: 4.2, timestamp: staleTs },
+    { tag_id: TAG.oht(2).flow, value: 3.125, timestamp: freshTs },
+    { tag_id: TAG.oht(2).pt, value: 2, timestamp: freshTs },
+    { tag_id: TAG.oht(3).lt, value: 64, timestamp: freshTs },
+    { tag_id: TAG.oht(3).pt, value: 2, timestamp: freshTs },
   ], nowMs);
 
   const { payload, liveStations } = buildGarudPayload(cfg, latest, now);
   assert.deepEqual(liveStations, {
     intake: false,
     wtp: false,
-    oht1: true,
-    oht2: false,
-    oht3: false,
+    oht1: false,
+    oht2: true,
+    oht3: true,
   });
   assert.ok(payload);
-  assert.equal("intake" in payload, false);
-  assert.equal("intakePumps" in payload, false);
+
+  const intake = payload.intake as Record<string, unknown>;
+  assert.equal(intake.intakWell_Device_id, "DEV-INT");
+  assert.equal(intake.intakeWellLevel_mtr, 0);
+  assert.equal(intake.outletFlow_mld, 0);
+  assert.equal(intake.headerActualPressure, 0);
+
+  const intakePumps = payload.intakePumps as Array<Record<string, unknown>>;
+  assert.equal(intakePumps.length, 1);
+  assert.equal(intakePumps[0].actualPressure, 0);
 
   const wtpUnits = payload.wtpUnits as Array<Record<string, unknown>>;
   assert.equal(wtpUnits.length, 1);
-  assert.equal("wtp" in wtpUnits[0], false);
+  const wtp = wtpUnits[0].wtp as Record<string, unknown>;
+  assert.equal(wtp.wtP_Device_id, "DEV-WTP");
+  assert.equal(wtp.cwrLevel, 0);
+  assert.equal(wtp.inletFlow_mld, 0);
   assert.deepEqual(wtpUnits[0].pumps, []);
+
   const ohts = wtpUnits[0].ohts as Array<Record<string, unknown>>;
-  assert.equal(ohts.length, 1);
+  assert.equal(ohts.length, 3);
   assert.equal(ohts[0].ohT_Device_id, "DEV-OHT1");
-  assert.equal(ohts[0].waterLevel_mld, 4.2);
+  assert.equal(ohts[0].waterLevel_mld, 0);
+  assert.equal(ohts[0].inletPressure, 0);
+  assert.equal(ohts[1].ohT_Device_id, "DEV-OHT2");
+  assert.equal(ohts[1].inletFlow_mld, 0.075);
+  assert.equal(ohts[1].inletPressure, 2);
+  assert.equal(ohts[2].ohT_Device_id, "DEV-OHT3");
+  assert.equal(ohts[2].waterLevel_mld, 64);
+  assert.equal(ohts[2].inletPressure, 2);
 });
 
-Deno.test("WTP-only live when OHTs and Intake are offline sends wtp with empty ohts and omits intake", () => {
+Deno.test("WTP-only live sends WTP values and 0s for offline Intake and OHTs", () => {
   const latest = collectFreshReadings([
     { tag_id: TAG.intake.flow, value: 120, timestamp: staleTs },
     { tag_id: TAG.wtp.cl, value: 0.85, timestamp: freshTs },
@@ -125,8 +146,9 @@ Deno.test("WTP-only live when OHTs and Intake are offline sends wtp with empty o
     oht3: false,
   });
   assert.ok(payload);
-  assert.equal("intake" in payload, false);
-  assert.equal("intakePumps" in payload, false);
+  const intake = payload.intake as Record<string, unknown>;
+  assert.equal(intake.outletFlow_mld, 0);
+  assert.ok(payload.intakePumps);
 
   const wtpUnits = payload.wtpUnits as Array<Record<string, unknown>>;
   assert.equal(wtpUnits.length, 1);
@@ -134,10 +156,12 @@ Deno.test("WTP-only live when OHTs and Intake are offline sends wtp with empty o
   assert.equal(wtp.wtP_Device_id, "DEV-WTP");
   assert.equal(wtp.chlorine, 0.85);
   assert.deepEqual(wtpUnits[0].pumps, []);
-  assert.deepEqual(wtpUnits[0].ohts, []);
+  const ohts = wtpUnits[0].ohts as Array<Record<string, unknown>>;
+  assert.equal(ohts.length, 3);
+  assert.equal(ohts[0].inletPressure, 0);
 });
 
-Deno.test("Intake-only live omits wtpUnits completely", () => {
+Deno.test("Intake-only live sends Intake values and 0s for offline WTP and OHTs", () => {
   const latest = collectFreshReadings([
     { tag_id: TAG.intake.pt, value: 3.1, timestamp: freshTs },
     { tag_id: TAG.wtp.trPh, value: 7.4, timestamp: staleTs },
@@ -153,9 +177,14 @@ Deno.test("Intake-only live omits wtpUnits completely", () => {
     oht3: false,
   });
   assert.ok(payload);
-  assert.ok(payload.intake);
+  const intake = payload.intake as Record<string, unknown>;
+  assert.equal(intake.headerActualPressure, 3.1);
   assert.ok(payload.intakePumps);
-  assert.equal("wtpUnits" in payload, false);
+  const wtpUnits = payload.wtpUnits as Array<Record<string, unknown>>;
+  assert.equal(wtpUnits.length, 1);
+  const wtp = wtpUnits[0].wtp as Record<string, unknown>;
+  assert.equal(wtp.treatedPh, 0);
+  assert.equal((wtpUnits[0].ohts as Array<Record<string, unknown>>).length, 3);
 });
 
 Deno.test("all 5 stations offline returns null payload so sync is skipped", () => {

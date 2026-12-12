@@ -287,8 +287,8 @@ async function collectSnapshot(cfg: MqttConfig | null): Promise<Capture> {
         error: err,
       });
     };
-    // Hard timeout: 32 seconds — absolute ceiling regardless of device state
-    const timer = setTimeout(() => finish(), 32_000);
+    // Hard timeout: 42 seconds — allows capturing 30-40s delayed cellular RTU packets
+    const timer = setTimeout(() => finish(), 42_000);
 
     client.on("connect", () => {
       client.subscribe(topics, { qos: 0 }, (err, grants) => {

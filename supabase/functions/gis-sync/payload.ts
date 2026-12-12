@@ -112,8 +112,11 @@ export function getStationLiveness(
 }
 
 /**
- * Builds the Garud payload containing only stations that have fresh telemetry.
- * Returns payload: null when all 5 stations are offline.
+ * Builds the Garud payload using the required full DTO structure (`intake`,
+ * `intakePumps`, `wtpUnits[0].wtp`, `wtpUnits[0].ohts` for OHT 1..3):
+ *  - Live stations (within freshness window) carry fresh values.
+ *  - Offline stations send 0 (per MPGARUD API contract & team confirmation).
+ *  - Returns payload: null when all 5 stations are offline so the POST is skipped.
  */
 export function buildGarudPayload(
   cfg: GisConfig,
@@ -132,70 +135,65 @@ export function buildGarudPayload(
     return { payload: null, liveStations };
   }
 
-  const v = (id: string) => latest.get(id)?.value;
+  const sv = (stationLive: boolean, id: string) =>
+    stationLive ? latest.get(id)?.value : undefined;
   const nowIst = toIstString(nowDate);
 
   const payload: Record<string, unknown> = {
     auth: { token: cfg.api_token, vendorKey: cfg.vendor_key },
-  };
-
-  if (liveStations.intake) {
-    payload.intake = {
+    intake: {
       intakWell_Device_id: cfg.intake_device_id,
-      intakeWellLevel_mtr: num(v(TAG.intake.lt)),
-      outletFlow_mld: mld(v(TAG.intake.flow)),
+      intakeWellLevel_mtr: num(sv(liveStations.intake, TAG.intake.lt)),
+      outletFlow_mld: mld(sv(liveStations.intake, TAG.intake.flow)),
       powerConsumption_Monthly_watt: 0,
       powerFactor_Live_watt: 0,
       headerDesignPressure: 3.0,
-      headerActualPressure: num(v(TAG.intake.pt)),
+      headerActualPressure: num(sv(liveStations.intake, TAG.intake.pt)),
       recordDateTime: nowIst,
-    };
-    payload.intakePumps = [
-      { pumpNumber: 1, ratedPressure: 5.0, actualPressure: num(v(TAG.intake.pt)) },
-    ];
-  }
-
-  const liveOhtNumbers = ([1, 2, 3] as const).filter(
-    (n) => liveStations[`oht${n}` as keyof StationLiveness],
-  );
-  const liveOhts = liveOhtNumbers.map((n) => {
-    const t = TAG.oht(n);
-    const id = cfg[`oht${n}_device_id`];
-    return {
-      ohT_Device_id: id,
-      inletFlow_mld: mld(v(t.flow)),
-      waterLevel_mld: num(v(t.lt)),
-      residualChlorine: 0,
-      inletPressure: num(v(t.pt)),
-      recordDateTime: nowIst,
-    };
-  });
-
-  if (liveStations.wtp || liveOhts.length > 0) {
-    const wtpUnit: Record<string, unknown> = {};
-    if (liveStations.wtp) {
-      wtpUnit.wtp = {
-        wtP_Device_id: cfg.wtp_device_id,
-        inletFlow_mld: mld(v(TAG.wtp.inFlow)),
-        outletFlow_mld: mld(v(TAG.wtp.outFlow)),
-        backwashLevel: num(v(TAG.wtp.bw)),
-        cwrLevel: num(v(TAG.wtp.cwr)),
-        powerConsumption_Monthly_watt: 0,
-        powerFactor_Live_watt: 0,
-        rawPh: num(v(TAG.wtp.rawPh)),
-        rawTurbidity: num(v(TAG.wtp.rawTr)),
-        treatedPh: num(v(TAG.wtp.trPh)),
-        chlorine: num(v(TAG.wtp.cl)),
-        treatedTurbidity: num(v(TAG.wtp.trTr)),
-        headerDesignPressure: 4.0,
-        headerActualPressure: num(v(TAG.wtp.header)),
-        recordDateTime: nowIst,
-      };
-    }
-    wtpUnit.pumps = [];
-    wtpUnit.ohts = liveOhts;
-    payload.wtpUnits = [wtpUnit];
-  }
+    },
+    intakePumps: [
+      {
+        pumpNumber: 1,
+        ratedPressure: 5.0,
+        actualPressure: num(sv(liveStations.intake, TAG.intake.pt)),
+      },
+    ],
+    wtpUnits: [
+      {
+        wtp: {
+          wtP_Device_id: cfg.wtp_device_id,
+          inletFlow_mld: mld(sv(liveStations.wtp, TAG.wtp.inFlow)),
+          outletFlow_mld: mld(sv(liveStations.wtp, TAG.wtp.outFlow)),
+          backwashLevel: num(sv(liveStations.wtp, TAG.wtp.bw)),
+          cwrLevel: num(sv(liveStations.wtp, TAG.wtp.cwr)),
+          powerConsumption_Monthly_watt: 0,
+          powerFactor_Live_watt: 0,
+          rawPh: num(sv(liveStations.wtp, TAG.wtp.rawPh)),
+          rawTurbidity: num(sv(liveStations.wtp, TAG.wtp.rawTr)),
+          treatedPh: num(sv(liveStations.wtp, TAG.wtp.trPh)),
+          chlorine: num(sv(liveStations.wtp, TAG.wtp.cl)),
+          treatedTurbidity: num(sv(liveStations.wtp, TAG.wtp.trTr)),
+          headerDesignPressure: 4.0,
+          headerActualPressure: num(sv(liveStations.wtp, TAG.wtp.header)),
+          recordDateTime: nowIst,
+        },
+        pumps: [],
+        ohts: ([1, 2, 3] as const).map((n) => {
+          const isOhtLive = liveStations[`oht${n}` as keyof StationLiveness];
+          const t = TAG.oht(n);
+          const id = cfg[`oht${n}_device_id`];
+          return {
+            ohT_Device_id: id,
+            inletFlow_mld: mld(sv(isOhtLive, t.flow)),
+            waterLevel_mld: num(sv(isOhtLive, t.lt)),
+            residualChlorine: 0,
+            inletPressure: num(sv(isOhtLive, t.pt)),
+            recordDateTime: nowIst,
+          };
+        }),
+      },
+    ],
+  };
 
   return { payload, liveStations };
 }
