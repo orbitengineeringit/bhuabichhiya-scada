@@ -150,7 +150,7 @@ const GisSyncStatus = () => {
     };
 
     const intake: ParamRow[] = [
-      buildRow(intakeTags, 'INT-LT', 'LT', 2, 'mtr'),
+      buildRow(intakeTags, 'INT-LT', 'LT', 2, '%'),
       buildRow(intakeTags, 'INT-Flow', 'Flow', 3, 'm³/hr', true),
       buildRow(intakeTags, 'INT-PT1', 'Pressure 1', 3, 'Bar'),
     ];

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useScada, TagData } from '@/contexts/ScadaContext';
 import StatusBar from '@/components/StatusBar';
@@ -14,7 +14,61 @@ import SensorTrendModal from '@/components/SensorTrendModal';
 import AlarmSettingsModal, { AlarmSettings } from '@/components/AlarmSettingsModal';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { useTagConnection, isTagLive, ConnectionState } from '@/hooks/useTagConnection';
+import { useTagConnection, getTagConnection, isTagLive, ConnectionState } from '@/hooks/useTagConnection';
+
+const useSectionFreshness = (tags: TagData[], ids?: string[]) => {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setTick((t) => (t + 1) % 1_000_000), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const scopedTags = useMemo(() => {
+    const installed = tags.filter((t) => !t.notInstalled);
+    if (!ids) return installed;
+    const idSet = new Set(ids);
+    return installed.filter((t) => idSet.has(t.id));
+  }, [tags, ids]);
+
+  const connections = scopedTags.map((t) => getTagConnection(t));
+  const isOnline = scopedTags.some((t) => isTagLive(t));
+  const hasFreshConnection = connections.some((c) => c === 'connected' || c === 'inactive');
+  const isStale = isOnline && !hasFreshConnection;
+  return { isOnline, isStale };
+};
+
+const SectionStatusDot: React.FC<{ tags: TagData[]; ids: string[]; activeClass: string }> = ({ tags, ids, activeClass }) => {
+  const { isOnline, isStale } = useSectionFreshness(tags, ids);
+  if (isOnline && !isStale) return <div className={`w-2 h-2 rounded-full ${activeClass} pulse-live`} />;
+  if (isOnline) return <div className="w-2 h-2 rounded-full bg-amber-500" />;
+  return <div className="w-2 h-2 rounded-full bg-destructive/60" />;
+};
+
+const IntakeHeaderStatus: React.FC<{ tags: TagData[] }> = ({ tags }) => {
+  const { isOnline, isStale } = useSectionFreshness(tags);
+  return (
+    <h2 className="text-xl md:text-2xl font-bold text-foreground flex items-center gap-2 flex-wrap">
+      {isOnline && !isStale ? (
+        <span className="w-2.5 h-2.5 rounded-full bg-success pulse-live shrink-0" />
+      ) : isStale ? (
+        <span className="w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0" />
+      ) : (
+        <span className="w-2.5 h-2.5 rounded-full bg-destructive/60 shrink-0" />
+      )}
+      <span className="truncate">Intake Well</span>
+      {isStale && (
+        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md tracking-wider bg-amber-500/15 text-amber-500 border border-amber-500/30">
+          STALE
+        </span>
+      )}
+      {!isOnline && (
+        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md tracking-wider bg-destructive/15 text-destructive border border-destructive/30">
+          OFF
+        </span>
+      )}
+    </h2>
+  );
+};
 
 const formatLastTimestamp = (date: Date): string =>
   new Date(date).toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -260,7 +314,7 @@ const IntakePage: React.FC = () => {
         content: (
           <div className="mb-8">
             <h3 className="text-lg font-semibold text-foreground mb-4 opacity-0 animate-fade-in flex items-center gap-2">
-              <div className="w-2 h-2 rounded-full bg-primary pulse-live" />
+              <SectionStatusDot tags={intakeTags} ids={mainIds} activeClass="bg-primary" />
               Main Process (Level, Flow & Energy)
             </h3>
             <SortableCardGrid groupKey="intake-main" sensorIds={mainIds} className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-6 w-full">
@@ -284,7 +338,7 @@ const IntakePage: React.FC = () => {
         content: (
           <div className="mb-8">
             <h3 className="text-lg font-semibold text-foreground mb-4 opacity-0 animate-fade-in flex items-center gap-2" style={{ animationDelay: '100ms' }}>
-              <div className="w-2 h-2 rounded-full bg-warning pulse-live" />
+              <SectionStatusDot tags={intakeTags} ids={pumpIds} activeClass="bg-warning" />
               VT Pumps
             </h3>
             <SortableCardGrid groupKey="intake-pumps" sensorIds={pumpIds} className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6 max-w-4xl mx-auto">
@@ -307,7 +361,7 @@ const IntakePage: React.FC = () => {
         content: (
           <div className="mb-8">
             <h3 className="text-lg font-semibold text-foreground mb-4 opacity-0 animate-fade-in flex items-center gap-2" style={{ animationDelay: '150ms' }}>
-              <div className="w-2 h-2 rounded-full bg-destructive pulse-live" />
+              <SectionStatusDot tags={intakeTags} ids={ptIds} activeClass="bg-destructive" />
               Pump Pressures
             </h3>
             <SortableCardGrid groupKey="intake-pt" sensorIds={ptIds} className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6 max-w-6xl mx-auto">
@@ -350,7 +404,7 @@ const IntakePage: React.FC = () => {
               <IntakeIcon size={36} />
             </div>
             <div className="min-w-0">
-              <h2 className="text-xl md:text-2xl font-bold text-foreground truncate">Intake Well</h2>
+              <IntakeHeaderStatus tags={intakeTags} />
               <p className="text-sm text-muted-foreground">{installedCount} instruments monitoring</p>
             </div>
           </div>

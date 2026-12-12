@@ -85,7 +85,7 @@ const LevelBar: React.FC<LevelBarProps> = ({ value, min, max, unit }) => {
         </div>
         <div className="flex items-center gap-1.5 mt-0.5">
           <span className="text-[10px] font-mono font-bold text-primary">{percentage.toFixed(0)}%</span>
-          <span className="text-[10px] text-muted-foreground font-semibold">{unit}</span>
+          {unit && unit !== '%' && <span className="text-[10px] text-muted-foreground font-semibold">{unit}</span>}
         </div>
       </div>
 
