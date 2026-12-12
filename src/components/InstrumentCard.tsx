@@ -20,19 +20,7 @@ import { Button } from '@/components/ui/button';
 import { Bell, TrendingUp, Wifi, WifiOff, CircleSlash, AlertTriangle } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useTagConnection } from '@/hooks/useTagConnection';
-
-const formatLastTimestamp = (date: Date): string =>
-  new Date(date).toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
-
-const formatRelativeAge = (date?: Date): string => {
-  if (!date) return '';
-  const secs = Math.max(0, Math.floor((Date.now() - new Date(date).getTime()) / 1000));
-  if (secs < 60) return `${secs}s ago`;
-  const mins = Math.floor(secs / 60);
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  return `${hrs}h ago`;
-};
+import { formatLastTimestamp, formatRelativeAge } from '@/components/tagFreshness';
 
 const formatTagLastValue = (tag: TagData, sensor: BuaBicchiyaSensor): string => {
   if (sensor.type === 'digital') return tag.value > 0.5 ? 'ON' : 'OFF';
@@ -247,14 +235,17 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
           : '';
 
   const renderFooterTimestamp = () => {
-    const timeText = tag.lastDataTime ? formatLastTimestamp(tag.lastDataTime) : tag.timestamp.toLocaleTimeString();
-    const age = isStale ? formatRelativeAge(tag.lastDataTime) : '';
+    const hasDataTime = Boolean(tag.lastDataTime);
+    const timeText = hasDataTime ? formatLastTimestamp(tag.lastDataTime) : formatLastTimestamp(tag.timestamp);
+    const age = hasDataTime ? formatRelativeAge(tag.lastDataTime) : '';
     return (
       <div className="flex items-center gap-1 mt-1">
         {connection === 'connected' && <div className="w-1.5 h-1.5 rounded-full bg-success pulse-live shrink-0" />}
+        {connection === 'inactive' && <div className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />}
         {connection === 'stale' && <div className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />}
+        {connection === 'no-data' && <div className="w-1.5 h-1.5 rounded-full bg-destructive shrink-0" />}
         <span className={`text-[9px] sm:text-[10px] font-mono truncate ${isStale ? 'text-amber-500' : 'text-muted-foreground'}`}>
-          {isStale && age ? `${age} · ${timeText}` : isOffline && !tag.lastDataTime ? 'No signal' : timeText}
+          {isOffline && !hasDataTime ? 'No signal' : age ? `${age} · ${timeText}` : timeText}
         </span>
       </div>
     );
@@ -371,6 +362,8 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
     prev.tag.alarmEnabled === next.tag.alarmEnabled &&
     prev.tag.status === next.tag.status &&
     prev.tag.notInstalled === next.tag.notInstalled &&
+    prev.tag.unit === next.tag.unit &&
+    prev.tag.label === next.tag.label &&
     prev.sensor.id === next.sensor.id &&
     prev.sensor.notInstalled === next.sensor.notInstalled &&
     prev.section === next.section &&

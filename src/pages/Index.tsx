@@ -1,10 +1,68 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useScada } from '@/contexts/ScadaContext';
-import { getTagConnection } from '@/hooks/useTagConnection';
+import { formatLastSeen, isTagLive } from '@/hooks/useTagConnection';
+import { formatLastTimestamp, FreshnessSummaryState, summarizeTagGroup } from '@/components/tagFreshness';
 import StatusBar from '@/components/StatusBar';
 import MiniSparkline from '@/components/instruments/MiniSparkline';
 import { ArrowRight, Building2, Droplet, Cpu } from 'lucide-react';
+
+const STATUS_STYLE: Record<FreshnessSummaryState, {
+  pillText: string;
+  systemText: string;
+  statLabel: string;
+  heroCls: string;
+  heroDot: string;
+  statText: string;
+  statDot: string;
+  cardDot: string;
+  cardBadge: string;
+}> = {
+  live: {
+    pillText: 'Live',
+    systemText: 'Live System',
+    statLabel: 'LIVE',
+    heroCls: 'bg-emerald-500/10 dark:bg-emerald-500/20 border-emerald-500/20 text-emerald-500 animate-pulse',
+    heroDot: 'bg-emerald-500',
+    statText: 'text-emerald-500',
+    statDot: 'bg-emerald-500 animate-pulse',
+    cardDot: 'bg-emerald-500 shadow-[0_0_8px_rgba(34,197,94,0.5)] pulse-live',
+    cardBadge: 'bg-emerald-50 dark:bg-success/20 text-emerald-700 dark:text-success border-emerald-200 dark:border-success/30',
+  },
+  zero: {
+    pillText: 'Zero',
+    systemText: 'Live (Zero)',
+    statLabel: 'ZERO',
+    heroCls: 'bg-sky-500/10 dark:bg-sky-500/20 border-sky-500/20 text-sky-500',
+    heroDot: 'bg-sky-500',
+    statText: 'text-sky-500',
+    statDot: 'bg-sky-500',
+    cardDot: 'bg-sky-500 shadow-[0_0_8px_rgba(14,165,233,0.45)]',
+    cardBadge: 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-400 border-sky-200 dark:border-sky-500/30',
+  },
+  stale: {
+    pillText: 'Stale',
+    systemText: 'Stale Signal',
+    statLabel: 'STALE',
+    heroCls: 'bg-amber-500/10 dark:bg-amber-500/20 border-amber-500/20 text-amber-500',
+    heroDot: 'bg-amber-500',
+    statText: 'text-amber-500',
+    statDot: 'bg-amber-500',
+    cardDot: 'bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.45)]',
+    cardBadge: 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-500/30',
+  },
+  offline: {
+    pillText: 'Offline',
+    systemText: 'Offline',
+    statLabel: 'OFFLINE',
+    heroCls: 'bg-destructive/10 border-destructive/20 text-destructive',
+    heroDot: 'bg-destructive',
+    statText: 'text-destructive',
+    statDot: 'bg-destructive',
+    cardDot: 'bg-destructive shadow-[0_0_8px_rgba(239,68,68,0.5)]',
+    cardBadge: 'bg-destructive/10 text-destructive border-destructive/30',
+  },
+};
 
 const Index = () => {
   const { intakeTags, ohtTags, wtpTags, isLoading } = useScada();
@@ -29,12 +87,10 @@ const Index = () => {
 
   const installedTags = (tags: typeof intakeTags) => tags.filter(t => !t.notInstalled);
 
-  const getDataActiveCount = (tags: typeof intakeTags) => {
-    return installedTags(tags).filter(t => getTagConnection(t) !== 'no-data').length;
-  };
-
-  const totalSensors = installedTags(intakeTags).length + installedTags(ohtTags).length + installedTags(wtpTags).length;
-  const totalActive = getDataActiveCount(intakeTags) + getDataActiveCount(ohtTags) + getDataActiveCount(wtpTags);
+  const overallHealth = summarizeTagGroup([...intakeTags, ...ohtTags, ...wtpTags]);
+  const overallStyle = STATUS_STYLE[overallHealth.state];
+  const totalSensors = overallHealth.totalCount;
+  const totalActive = overallHealth.onlineCount;
 
   const cards = [
     {
@@ -317,13 +373,9 @@ const Index = () => {
                 <h1 className="text-3xl sm:text-4xl md:text-5xl font-black tracking-tight bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 dark:from-cyan-400 dark:via-blue-400 dark:to-indigo-400 bg-clip-text text-transparent select-none">
                   SCADA
                 </h1>
-                <span className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[10px] font-extrabold uppercase tracking-wider ${
-                  totalActive > 0
-                    ? 'bg-emerald-500/10 dark:bg-emerald-500/20 border-emerald-500/20 text-emerald-500 animate-pulse'
-                    : 'bg-destructive/10 border-destructive/20 text-destructive'
-                }`}>
-                  <span className={`w-1.5 h-1.5 rounded-full ${totalActive > 0 ? 'bg-emerald-500' : 'bg-destructive'}`} />
-                  {totalActive > 0 ? 'Live System' : 'Offline'}
+                <span className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[10px] font-extrabold uppercase tracking-wider ${overallStyle.heroCls}`}>
+                  <span className={`w-1.5 h-1.5 rounded-full ${overallStyle.heroDot}`} />
+                  {overallStyle.systemText}
                 </span>
               </div>
               <p className="text-xs text-muted-foreground/80 font-medium">
@@ -374,9 +426,9 @@ const Index = () => {
                 <div className="flex items-center justify-between">
                   <span className="text-[9px] font-extrabold text-muted-foreground uppercase tracking-wider">Telemetry Sensors</span>
                   <div className="flex items-center gap-1.5">
-                    <span className={`w-2 h-2 rounded-full ${totalActive > 0 ? 'bg-emerald-500 animate-pulse' : 'bg-destructive'}`} />
-                    <span className={`text-[9px] font-extrabold ${totalActive > 0 ? 'text-emerald-500' : 'text-destructive'}`}>
-                      {totalActive > 0 ? 'ACTIVE' : 'OFFLINE'}
+                    <span className={`w-2 h-2 rounded-full ${overallStyle.statDot}`} />
+                    <span className={`text-[9px] font-extrabold ${overallStyle.statText}`}>
+                      {overallStyle.statLabel}
                     </span>
                   </div>
                 </div>
@@ -384,7 +436,11 @@ const Index = () => {
                   <p className="text-xs sm:text-sm font-bold text-foreground leading-snug">
                     {totalActive} / {totalSensors} Tags Online
                   </p>
-                  <p className="text-[10px] font-semibold text-muted-foreground/80 mt-0.5">Real-time Datastreams</p>
+                  <p className="text-[10px] font-semibold text-muted-foreground/80 mt-0.5">
+                    {overallHealth.latestTag?.lastDataTime
+                      ? `Updated ${formatLastSeen(overallHealth.latestTag)}${overallHealth.staleCount > 0 && overallHealth.state === 'live' ? ` · ${overallHealth.staleCount} stale` : ''}`
+                      : 'Real-time Datastreams'}
+                  </p>
                 </div>
               </div>
             </div>
@@ -393,14 +449,13 @@ const Index = () => {
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 md:gap-8 max-w-6xl mx-auto items-stretch">
           {cards.map((card, index) => {
-            const activeCount = getDataActiveCount(card.tags);
-            const lastUpdate = installedTags(card.tags).reduce((latest, t) => {
-              if (!t.lastDataTime) return latest;
-              const dt = new Date(t.lastDataTime);
-              return dt > latest ? dt : latest;
-            }, new Date(0));
+            const health = summarizeTagGroup(card.tags);
+            const style = STATUS_STYLE[health.state];
+            const activeCount = health.onlineCount;
+            const latestTag = health.latestTag;
+            const hasTimestamp = Boolean(latestTag?.lastDataTime);
             const sparkData = installedTags(card.tags)
-              .filter(t => t.sensorType === 'analog' && getTagConnection(t) !== 'no-data')
+              .filter(t => t.sensorType === 'analog' && isTagLive(t))
               .slice(0, 3)
               .map(t => t.value);
 
@@ -425,27 +480,28 @@ const Index = () => {
                   <p className="text-sm text-muted-foreground mb-8 font-medium line-clamp-2 h-10">{card.subtitle}</p>
 
                   <div className="mt-auto">
-                    <div className="flex items-center justify-between mb-4 border-t border-slate-100 dark:border-white/10 pt-5">
-                      <div className="flex items-center gap-2">
-                        <div className={`w-2.5 h-2.5 rounded-full ${activeCount > 0 ? 'bg-emerald-500 shadow-[0_0_8px_rgba(34,197,94,0.5)] pulse-live' : 'bg-destructive shadow-[0_0_8px_rgba(239,68,68,0.5)]'}`} />
-                        <span className="text-sm text-slate-700 dark:text-foreground font-semibold">{installedTags(card.tags).length} Total Sensors</span>
+                    <div className="flex items-center justify-between mb-4 border-t border-slate-100 dark:border-white/10 pt-5 gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className={`w-2.5 h-2.5 rounded-full shrink-0 ${style.cardDot}`} />
+                        <span className="text-sm text-slate-700 dark:text-foreground font-semibold truncate">{health.totalCount} Total Sensors</span>
                       </div>
-                      <span className="text-[10px] font-mono text-slate-500 dark:text-muted-foreground bg-slate-100 dark:bg-black/30 px-2 py-1.5 rounded-md border border-slate-200 dark:border-white/5">
-                        {lastUpdate.getTime() > 0 ? lastUpdate.toLocaleTimeString() : '--:--:--'}
+                      <span className="text-[10px] font-mono text-slate-500 dark:text-muted-foreground bg-slate-100 dark:bg-black/30 px-2 py-1.5 rounded-md border border-slate-200 dark:border-white/5 shrink-0">
+                        {hasTimestamp ? `${formatLastSeen(latestTag)} · ${formatLastTimestamp(latestTag!.lastDataTime)}` : '--:--:--'}
                       </span>
                     </div>
 
-                    <div className="flex items-center justify-between bg-slate-50 dark:bg-black/20 p-3 rounded-xl border border-slate-200/80 dark:border-white/5">
-                      <div className="flex items-center gap-2">
-                        <span className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold tracking-wide border ${
-                          activeCount > 0
-                            ? 'bg-emerald-50 dark:bg-success/20 text-emerald-700 dark:text-success border-emerald-200 dark:border-success/30'
-                            : 'bg-destructive/10 text-destructive border-destructive/30'
-                        }`}>
-                          {activeCount} Active
+                    <div className="flex items-center justify-between bg-slate-50 dark:bg-black/20 p-3 rounded-xl border border-slate-200/80 dark:border-white/5 gap-2">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold tracking-wide border ${style.cardBadge}`}>
+                          {style.pillText} · {activeCount}/{health.totalCount}
                         </span>
+                        {health.staleCount > 0 && health.state === 'live' && (
+                          <span className="px-2 py-1 rounded-lg text-[10px] font-mono font-bold border bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-500/30">
+                            {health.staleCount} Stale
+                          </span>
+                        )}
                       </div>
-                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center bg-${card.color}/10 dark:bg-${card.color}/20 group-hover:bg-${card.color} group-hover:text-primary-foreground transition-all duration-300 group-hover:shadow-lg ${card.shadowColor}`}>
+                      <div className={`w-10 h-10 rounded-xl shrink-0 flex items-center justify-center bg-${card.color}/10 dark:bg-${card.color}/20 group-hover:bg-${card.color} group-hover:text-primary-foreground transition-all duration-300 group-hover:shadow-lg ${card.shadowColor}`}>
                         <ArrowRight className={`w-5 h-5 text-${card.color} group-hover:text-white transition-colors`} />
                       </div>
                     </div>

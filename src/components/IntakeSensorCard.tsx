@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useScada, TagData } from '@/contexts/ScadaContext';
 import { Gauge, Droplets, Activity, Bell, Wifi, WifiOff, TrendingUp, CircleSlash } from 'lucide-react';
 import AlarmSettingsModal, { AlarmSettings } from './AlarmSettingsModal';
@@ -43,7 +43,7 @@ const IntakeSensorCard: React.FC<IntakeSensorCardProps> = ({ tag, index }) => {
     }
   }, [tag.value]);
 
-  // Single shared rule (see useTagConnection): 'connected' | 'no-data' | 'stale'.
+  // Single shared rule (see useTagConnection): 'connected' | 'inactive' | 'stale' | 'no-data'.
   const connectionStatus = useTagConnection(tag);
 
   const handleAlarmSettingsSave = (settings: AlarmSettings) => {
@@ -64,44 +64,21 @@ const IntakeSensorCard: React.FC<IntakeSensorCardProps> = ({ tag, index }) => {
 
   const statusColor = getStatusColor();
 
-  // For Level (LT) sensor, show "No Data" only when value is exactly 0
-  // For other sensors, "No Data" is based on connection timeout
-  const shouldShowNoData = () => {
-    if (tag.id === 'INT-002') { // Level (LT) sensor
-      return tag.value === 0;
-    }
-    return connectionStatus === 'no-data';
-  };
-
   // Get connection status badge
   const getConnectionBadge = () => {
-    // Special handling for Level (LT) sensor: use actual MQTT status only
-    // (lake level rarely changes, so value-change heuristics are unreliable).
-    if (tag.id === 'INT-002') {
-      if (tag.status !== 'disconnected') {
-        return (
-          <span className="status-indicator status-active">
-            <Wifi className="w-3 h-3 text-success" />
-            <span className="text-success">Connected</span>
-          </span>
-        );
-      } else {
-        return (
-          <span className="status-indicator bg-destructive/10 text-destructive border-destructive/30">
-            <WifiOff className="w-3 h-3" />
-            <span>Disconnected</span>
-          </span>
-        );
-      }
-    }
-
-    // For other sensors (Pressure, Flow) - show full status states.
     switch (connectionStatus) {
       case 'connected':
         return (
           <span className="status-indicator status-active">
             <Wifi className="w-3 h-3 text-success" />
             <span className="text-success">Connected</span>
+          </span>
+        );
+      case 'inactive':
+        return (
+          <span className="status-indicator bg-sky-500/10 text-sky-500 border-sky-500/30">
+            <CircleSlash className="w-3 h-3" />
+            <span>Zero</span>
           </span>
         );
       case 'stale':

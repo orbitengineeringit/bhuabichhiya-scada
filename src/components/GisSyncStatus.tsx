@@ -423,8 +423,10 @@ const StationCard = ({ label, deviceId, success, unknown: unknownProp, status, d
   const [showJson, setShowJson] = useState(false);
   const [showResp, setShowResp] = useState(false);
   const installedRows = rows.filter(r => r.state !== 'not-installed');
-  const stationOffline = installedRows.length > 0 && installedRows.every(r => r.state === 'offline');
-  const stationStale = !stationOffline && installedRows.some(r => r.state === 'stale');
+  const stationOnline = installedRows.some(r => r.state === 'live' || r.state === 'stale');
+  const stationHasFresh = installedRows.some(r => r.state === 'live');
+  const stationOffline = installedRows.length > 0 && !stationOnline;
+  const stationStale = stationOnline && !stationHasFresh;
 
   return (
     <div className="w-[260px] sm:w-[300px] shrink-0 rounded-xl border bg-card overflow-hidden flex flex-col">
@@ -443,21 +445,21 @@ const StationCard = ({ label, deviceId, success, unknown: unknownProp, status, d
         </div>
         {stationOffline ? (
           <Badge className="text-[9px] font-bold bg-destructive/15 text-destructive border-destructive/30">
-            OFFLINE
+            OFF
           </Badge>
         ) : stationStale ? (
           <Badge className="text-[9px] font-bold bg-amber-500/15 text-amber-500 border-amber-500/30">
             STALE
           </Badge>
         ) : (
-          <Badge className={`text-[9px] font-bold ${unknownProp ? 'bg-muted text-muted-foreground border-border' : success ? 'bg-success/15 text-success border-success/30' : 'bg-destructive/15 text-destructive border-destructive/30'}`}>
-            {unknownProp ? '…' : success ? 'SUCCESS' : 'FAILED'}
+          <Badge className="text-[9px] font-bold bg-success/15 text-success border-success/30">
+            LIVE
           </Badge>
         )}
       </div>
 
       <div className="px-3 py-2 border-b text-[10px] font-mono flex items-center justify-between gap-2 bg-background">
-        <span><span className="text-muted-foreground">Code:</span> <b className={success ? 'text-success' : 'text-destructive'}>{status ?? '—'}</b></span>
+        <span><span className="text-muted-foreground">Code:</span> <b className={unknownProp ? 'text-muted-foreground' : success ? 'text-success' : 'text-destructive'}>{unknownProp ? '…' : (status ?? '—')}</b></span>
         <span><span className="text-muted-foreground">Duration:</span> <b>{duration ?? '?'}ms</b></span>
         <span><span className="text-muted-foreground">Time:</span> <b>{timeStr}</b></span>
       </div>

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useScada, TagData } from '@/contexts/ScadaContext';
 import StatusBar from '@/components/StatusBar';
@@ -14,19 +14,56 @@ import AlarmSettingsModal, { AlarmSettings } from '@/components/AlarmSettingsMod
 import { Button } from '@/components/ui/button';
 import WtpProcessSimulation from '@/components/WtpProcessSimulation';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { useTagConnection, isTagLive, ConnectionState } from '@/hooks/useTagConnection';
+import { useTagConnection, formatLastSeen } from '@/hooks/useTagConnection';
+import {
+  formatLastTimestamp,
+  formatRelativeAge,
+  resolveCombinedPtState,
+  summarizeTagGroup,
+} from '@/components/tagFreshness';
 
-const formatLastTimestamp = (date: Date): string =>
-  new Date(date).toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const useSectionFreshness = (tags: TagData[], ids?: string[]) => {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setTick((t) => (t + 1) % 1_000_000), 1000);
+    return () => clearInterval(id);
+  }, []);
 
-const formatRelativeAge = (date?: Date): string => {
-  if (!date) return '';
-  const secs = Math.max(0, Math.floor((Date.now() - new Date(date).getTime()) / 1000));
-  if (secs < 60) return `${secs}s ago`;
-  const mins = Math.floor(secs / 60);
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  return `${hrs}h ago`;
+  return summarizeTagGroup(tags, ids);
+};
+
+const SectionStatusDot: React.FC<{ tags: TagData[]; ids: string[]; activeClass: string }> = ({ tags, ids, activeClass }) => {
+  const { state } = useSectionFreshness(tags, ids);
+  if (state === 'live') return <div className={`w-2 h-2 rounded-full ${activeClass} pulse-live`} />;
+  if (state === 'zero') return <div className="w-2 h-2 rounded-full bg-sky-500" />;
+  if (state === 'stale') return <div className="w-2 h-2 rounded-full bg-amber-500" />;
+  return <div className="w-2 h-2 rounded-full bg-destructive/60" />;
+};
+
+const HEADER_BADGE_MAP = {
+  live: { label: 'LIVE', dot: 'bg-success pulse-live', cls: 'bg-success/15 text-success border border-success/30' },
+  zero: { label: 'ZERO', dot: 'bg-sky-500', cls: 'bg-sky-500/15 text-sky-500 border border-sky-500/30' },
+  stale: { label: 'STALE', dot: 'bg-amber-500', cls: 'bg-amber-500/15 text-amber-500 border border-amber-500/30' },
+  offline: { label: 'OFF', dot: 'bg-destructive/60', cls: 'bg-destructive/15 text-destructive border border-destructive/30' },
+} as const;
+
+const WtpHeaderStatus: React.FC<{ tags: TagData[]; installedCount: number }> = ({ tags, installedCount }) => {
+  const { state, latestTag } = useSectionFreshness(tags);
+  const meta = HEADER_BADGE_MAP[state];
+  return (
+    <div className="min-w-0">
+      <h2 className="text-lg sm:text-xl md:text-2xl font-bold text-foreground flex items-center gap-2 flex-wrap">
+        <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${meta.dot}`} />
+        <span className="truncate">Water Treatment Plant (WTP)</span>
+        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md tracking-wider shrink-0 ${meta.cls}`}>
+          {meta.label}
+        </span>
+      </h2>
+      <p className="text-xs sm:text-sm text-muted-foreground">
+        {installedCount} instruments monitoring{latestTag?.lastDataTime ? ` · ${formatLastSeen(latestTag)}` : ''}
+      </p>
+    </div>
+  );
 };
 
 /** WTP Combined PT Card */
@@ -47,55 +84,23 @@ const WtpCombinedPtCard: React.FC<{
   const pt1Conn = useTagConnection(pt1Tag);
   const pt2Conn = useTagConnection(pt2Tag);
 
-  const canonicalLive = isTagLive(canonicalTag);
-  const pt1Live = isTagLive(pt1Tag);
-  const pt2Live = isTagLive(pt2Tag);
+  const {
+    combinedPtValue,
+    pt1Val,
+    pt2Val,
+    pump1Running,
+    pump2Running,
+    connection,
+    isStale,
+    isOffline,
+    displayTime,
+  } = resolveCombinedPtState(canonicalTag, pt1Tag, pt2Tag, canonicalConn, pt1Conn, pt2Conn);
 
-  const pt1Val = pt1Live ? (pt1Tag?.value ?? 0) : 0;
-  const pt2Val = pt2Live ? (pt2Tag?.value ?? 0) : 0;
-  const pump1Running = pt1Live && pt1Val > 1.5;
-  const pump2Running = pt2Live && pt2Val > 1.5;
-
-  const fallbackPtValue = useMemo(() => {
-    if (pump1Running && pump2Running) return (pt1Val + pt2Val) / 2;
-    if (pump1Running) return pt1Val;
-    if (pump2Running) return pt2Val;
-    if (pt1Live && pt2Live) return (pt1Val + pt2Val) / 2;
-    if (pt1Live) return pt1Val;
-    if (pt2Live) return pt2Val;
-    return 0;
-  }, [pump1Running, pump2Running, pt1Val, pt2Val, pt1Live, pt2Live]);
-
-  const usingFallback = !canonicalLive && (pt1Live || pt2Live);
-  const combinedPtValue = canonicalLive
-    ? (canonicalTag?.value ?? 0)
-    : usingFallback
-      ? fallbackPtValue
-      : (canonicalTag?.value ?? 0);
-
-  let connection: ConnectionState = canonicalConn;
-  if (usingFallback) {
-    const livePtConns = [pt1Live ? pt1Conn : null, pt2Live ? pt2Conn : null].filter(Boolean) as ConnectionState[];
-    if (livePtConns.length > 0 && livePtConns.every(c => c === 'stale')) {
-      connection = 'stale';
-    } else {
-      connection = combinedPtValue === 0 ? 'inactive' : 'connected';
-    }
-  }
-
-  const isOffline = connection === 'no-data';
-  const isStale = connection === 'stale';
   const tag = canonicalTag || {
     id: combinedId, label, unit: 'Bar', value: combinedPtValue,
     min: 0, max: 10, timestamp: new Date(), status: 'unknown' as const,
     isActive: true,
   };
-
-  const displayTime = canonicalLive
-    ? (canonicalTag?.lastDataTime ?? canonicalTag?.timestamp)
-    : usingFallback
-      ? (pt1Tag?.lastDataTime ?? pt2Tag?.lastDataTime ?? canonicalTag?.lastDataTime ?? tag.timestamp)
-      : canonicalTag?.lastDataTime;
 
   const hasAlarmConfig = tag?.alarmEnabled && (tag?.highSetpoint !== undefined || tag?.lowSetpoint !== undefined);
 
@@ -122,7 +127,7 @@ const WtpCombinedPtCard: React.FC<{
     return <WifiOff className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-destructive animate-pulse shrink-0" />;
   };
 
-  const age = isStale ? formatRelativeAge(displayTime) : '';
+  const age = displayTime ? formatRelativeAge(displayTime) : '';
   const timeText = displayTime ? formatLastTimestamp(displayTime) : (tag.timestamp ? formatLastTimestamp(tag.timestamp) : '--:--:--');
 
   return (
@@ -196,9 +201,11 @@ const WtpCombinedPtCard: React.FC<{
           )}
           <div className="flex items-center gap-1 mt-1">
             {connection === 'connected' && <div className="w-1.5 h-1.5 rounded-full bg-success pulse-live shrink-0" />}
+            {connection === 'inactive' && <div className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />}
             {connection === 'stale' && <div className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />}
+            {connection === 'no-data' && <div className="w-1.5 h-1.5 rounded-full bg-destructive shrink-0" />}
             <span className={`text-[9px] sm:text-[10px] font-mono truncate ${isStale ? 'text-amber-500' : 'text-muted-foreground'}`}>
-              {isStale && age ? `${age} · ${timeText}` : isOffline && !canonicalTag?.lastDataTime ? 'No signal' : timeText}
+              {isOffline && !canonicalTag?.lastDataTime ? 'No signal' : age ? `${age} · ${timeText}` : timeText}
             </span>
           </div>
         </div>
@@ -254,6 +261,14 @@ const WtpPage: React.FC = () => {
     [ltIds, flowIds, totalizerSensor?.id, kwSensor?.id]
   );
 
+  const pumpSectionIds = useMemo(
+    () => [
+      ...pumpPtPairs.flatMap(p => [p.pumpId, p.ptId]),
+      ...['WTP-CombinedPT1', 'WTP-CombinedPT2'].filter(id => !sensorMap[id]?.notInstalled),
+    ],
+    [pumpPtPairs, sensorMap]
+  );
+
   const sections = useMemo(() => {
     const getTag = (sensorId: string) => wtpTags.find(t => t.id === sensorId);
     const list = [];
@@ -263,7 +278,7 @@ const WtpPage: React.FC = () => {
       content: (
         <div className="mb-8">
           <h3 className="text-lg font-semibold text-foreground mb-4 opacity-0 animate-fade-in flex items-center gap-2">
-            <div className="w-2 h-2 rounded-full bg-primary pulse-live" />
+            <SectionStatusDot tags={wtpTags} ids={primaryIds} activeClass="bg-primary" />
             Levels, Flow & Metering
           </h3>
           <SortableCardGrid groupKey="wtp-primary" sensorIds={primaryIds} className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-6 w-full">
@@ -288,7 +303,7 @@ const WtpPage: React.FC = () => {
         content: (
           <div className="mb-8">
             <h3 className="text-lg font-semibold text-foreground mb-4 opacity-0 animate-fade-in flex items-center gap-2" style={{ animationDelay: '100ms' }}>
-              <div className="w-2 h-2 rounded-full bg-accent pulse-live" />
+              <SectionStatusDot tags={wtpTags} ids={inletAnalyzerIds} activeClass="bg-accent" />
               Water Quality — Inlet
             </h3>
             <SortableCardGrid groupKey="wtp-inlet" sensorIds={inletAnalyzerIds} className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6 max-w-4xl">
@@ -314,7 +329,7 @@ const WtpPage: React.FC = () => {
         content: (
           <div className="mb-8">
             <h3 className="text-lg font-semibold text-foreground mb-4 opacity-0 animate-fade-in flex items-center gap-2" style={{ animationDelay: '150ms' }}>
-              <div className="w-2 h-2 rounded-full bg-accent pulse-live" />
+              <SectionStatusDot tags={wtpTags} ids={outletAnalyzerIds} activeClass="bg-accent" />
               Water Quality — Outlet
             </h3>
             <SortableCardGrid groupKey="wtp-outlet" sensorIds={outletAnalyzerIds} className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 sm:gap-6 max-w-6xl">
@@ -341,7 +356,7 @@ const WtpPage: React.FC = () => {
       content: (
         <div className="mb-8">
           <h3 className="text-lg font-semibold text-foreground mb-4 opacity-0 animate-fade-in flex items-center gap-2" style={{ animationDelay: '150ms' }}>
-            <div className="w-2 h-2 rounded-full bg-warning pulse-live" />
+            <SectionStatusDot tags={wtpTags} ids={pumpSectionIds} activeClass="bg-warning" />
             HT Pumps, Pressure & Combined PT
           </h3>
           {/* Row 1: Active Pumps with their individual PTs */}
@@ -385,7 +400,7 @@ const WtpPage: React.FC = () => {
     });
 
     return list;
-  }, [primaryIds, inletAnalyzerIds, outletAnalyzerIds, wtpTags, sensorMap, pumpPtPairs]);
+  }, [primaryIds, inletAnalyzerIds, outletAnalyzerIds, wtpTags, sensorMap, pumpPtPairs, pumpSectionIds]);
 
   return (
     <div className="min-h-screen flex flex-col bg-background grid-pattern">
@@ -395,10 +410,7 @@ const WtpPage: React.FC = () => {
             <div className="p-2 rounded-xl bg-accent/10 shrink-0">
               <WtpIcon size={36} />
             </div>
-            <div className="min-w-0">
-              <h2 className="text-lg sm:text-xl md:text-2xl font-bold text-foreground truncate">Water Treatment Plant (WTP)</h2>
-              <p className="text-xs sm:text-sm text-muted-foreground">{installedCount} instruments monitoring</p>
-            </div>
+            <WtpHeaderStatus tags={wtpTags} installedCount={installedCount} />
           </div>
           <div className="flex items-center gap-2 sm:gap-3 flex-wrap sm:shrink-0">
             {/* Cards / Process View Toggle */}

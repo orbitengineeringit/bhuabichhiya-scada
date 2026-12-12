@@ -255,7 +255,9 @@ const PumpAnalyticsCard: React.FC<PumpAnalyticsCardProps> = memo(({ section, pum
                 new Date(`${h.date}T00:00:00+05:30`).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short' })
               );
               const liveTag = sectionTags.find(t => t.id === pumpId);
-              const isLiveOnline = getTagConnection(liveTag) !== 'no-data';
+              const liveConn = getTagConnection(liveTag);
+              const isLiveOnline = liveConn !== 'no-data';
+              const isStale = liveConn === 'stale';
               const isRunning = isLiveOnline ? (liveTag ? liveTag.value > 0.5 : !!data?.current_state) : false;
               const pumpDisplayName = pumpId.replace('INT-', '').replace('WTP-', '');
 
@@ -304,11 +306,13 @@ const PumpAnalyticsCard: React.FC<PumpAnalyticsCardProps> = memo(({ section, pum
                       <span className={`text-xs px-3 py-1.5 rounded-full font-bold tracking-wide ${
                         !isLiveOnline
                           ? 'bg-muted text-muted-foreground ring-1 ring-border/50'
-                          : isRunning
-                            ? 'bg-green-500/15 text-green-500 ring-1 ring-green-500/30 shadow-sm'
-                            : 'bg-destructive/12 text-destructive ring-1 ring-destructive/20'
+                          : isStale
+                            ? 'bg-amber-500/15 text-amber-500 ring-1 ring-amber-500/30'
+                            : isRunning
+                              ? 'bg-green-500/15 text-green-500 ring-1 ring-green-500/30 shadow-sm'
+                              : 'bg-destructive/12 text-destructive ring-1 ring-destructive/20'
                       }`}>
-                        {!isLiveOnline ? '○ OFFLINE' : isRunning ? '● RUNNING' : '○ STOPPED'}
+                        {!isLiveOnline ? '○ OFFLINE' : isStale ? (isRunning ? '● STALE (ON)' : '○ STALE (OFF)') : isRunning ? '● RUNNING' : '○ STOPPED'}
                       </span>
                     </div>
                   </div>

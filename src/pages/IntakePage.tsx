@@ -14,7 +14,13 @@ import SensorTrendModal from '@/components/SensorTrendModal';
 import AlarmSettingsModal, { AlarmSettings } from '@/components/AlarmSettingsModal';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { useTagConnection, getTagConnection, isTagLive, ConnectionState } from '@/hooks/useTagConnection';
+import { useTagConnection, formatLastSeen } from '@/hooks/useTagConnection';
+import {
+  formatLastTimestamp,
+  formatRelativeAge,
+  resolveCombinedPtState,
+  summarizeTagGroup,
+} from '@/components/tagFreshness';
 
 const useSectionFreshness = (tags: TagData[], ids?: string[]) => {
   const [, setTick] = useState(0);
@@ -23,64 +29,41 @@ const useSectionFreshness = (tags: TagData[], ids?: string[]) => {
     return () => clearInterval(id);
   }, []);
 
-  const scopedTags = useMemo(() => {
-    const installed = tags.filter((t) => !t.notInstalled);
-    if (!ids) return installed;
-    const idSet = new Set(ids);
-    return installed.filter((t) => idSet.has(t.id));
-  }, [tags, ids]);
-
-  const connections = scopedTags.map((t) => getTagConnection(t));
-  const isOnline = scopedTags.some((t) => isTagLive(t));
-  const hasFreshConnection = connections.some((c) => c === 'connected' || c === 'inactive');
-  const isStale = isOnline && !hasFreshConnection;
-  return { isOnline, isStale };
+  return summarizeTagGroup(tags, ids);
 };
 
 const SectionStatusDot: React.FC<{ tags: TagData[]; ids: string[]; activeClass: string }> = ({ tags, ids, activeClass }) => {
-  const { isOnline, isStale } = useSectionFreshness(tags, ids);
-  if (isOnline && !isStale) return <div className={`w-2 h-2 rounded-full ${activeClass} pulse-live`} />;
-  if (isOnline) return <div className="w-2 h-2 rounded-full bg-amber-500" />;
+  const { state } = useSectionFreshness(tags, ids);
+  if (state === 'live') return <div className={`w-2 h-2 rounded-full ${activeClass} pulse-live`} />;
+  if (state === 'zero') return <div className="w-2 h-2 rounded-full bg-sky-500" />;
+  if (state === 'stale') return <div className="w-2 h-2 rounded-full bg-amber-500" />;
   return <div className="w-2 h-2 rounded-full bg-destructive/60" />;
 };
 
-const IntakeHeaderStatus: React.FC<{ tags: TagData[] }> = ({ tags }) => {
-  const { isOnline, isStale } = useSectionFreshness(tags);
+const HEADER_BADGE_MAP = {
+  live: { label: 'LIVE', dot: 'bg-success pulse-live', cls: 'bg-success/15 text-success border border-success/30' },
+  zero: { label: 'ZERO', dot: 'bg-sky-500', cls: 'bg-sky-500/15 text-sky-500 border border-sky-500/30' },
+  stale: { label: 'STALE', dot: 'bg-amber-500', cls: 'bg-amber-500/15 text-amber-500 border border-amber-500/30' },
+  offline: { label: 'OFF', dot: 'bg-destructive/60', cls: 'bg-destructive/15 text-destructive border border-destructive/30' },
+} as const;
+
+const IntakeHeaderStatus: React.FC<{ tags: TagData[]; installedCount: number }> = ({ tags, installedCount }) => {
+  const { state, latestTag } = useSectionFreshness(tags);
+  const meta = HEADER_BADGE_MAP[state];
   return (
-    <h2 className="text-xl md:text-2xl font-bold text-foreground flex items-center gap-2 flex-wrap">
-      {isOnline && !isStale ? (
-        <span className="w-2.5 h-2.5 rounded-full bg-success pulse-live shrink-0" />
-      ) : isStale ? (
-        <span className="w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0" />
-      ) : (
-        <span className="w-2.5 h-2.5 rounded-full bg-destructive/60 shrink-0" />
-      )}
-      <span className="truncate">Intake Well</span>
-      {isStale && (
-        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md tracking-wider bg-amber-500/15 text-amber-500 border border-amber-500/30">
-          STALE
+    <div className="min-w-0">
+      <h2 className="text-xl md:text-2xl font-bold text-foreground flex items-center gap-2 flex-wrap">
+        <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${meta.dot}`} />
+        <span className="truncate">Intake Well</span>
+        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md tracking-wider shrink-0 ${meta.cls}`}>
+          {meta.label}
         </span>
-      )}
-      {!isOnline && (
-        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md tracking-wider bg-destructive/15 text-destructive border border-destructive/30">
-          OFF
-        </span>
-      )}
-    </h2>
+      </h2>
+      <p className="text-sm text-muted-foreground">
+        {installedCount} instruments monitoring{latestTag?.lastDataTime ? ` · ${formatLastSeen(latestTag)}` : ''}
+      </p>
+    </div>
   );
-};
-
-const formatLastTimestamp = (date: Date): string =>
-  new Date(date).toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
-
-const formatRelativeAge = (date?: Date): string => {
-  if (!date) return '';
-  const secs = Math.max(0, Math.floor((Date.now() - new Date(date).getTime()) / 1000));
-  if (secs < 60) return `${secs}s ago`;
-  const mins = Math.floor(secs / 60);
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  return `${hrs}h ago`;
 };
 
 /** Sub-component so Combined PT card can have its own state for Trend & Alarm Modals */
@@ -101,54 +84,22 @@ const CombinedPtCard: React.FC<{
   const pt1Conn = useTagConnection(pt1Tag);
   const pt2Conn = useTagConnection(pt2Tag);
 
-  const canonicalLive = isTagLive(canonicalTag);
-  const pt1Live = isTagLive(pt1Tag);
-  const pt2Live = isTagLive(pt2Tag);
+  const {
+    combinedPtValue,
+    pt1Val,
+    pt2Val,
+    pump1Running,
+    pump2Running,
+    connection,
+    isStale,
+    isOffline,
+    displayTime,
+  } = resolveCombinedPtState(canonicalTag, pt1Tag, pt2Tag, canonicalConn, pt1Conn, pt2Conn);
 
-  const pt1Val = pt1Live ? (pt1Tag?.value ?? 0) : 0;
-  const pt2Val = pt2Live ? (pt2Tag?.value ?? 0) : 0;
-  const pump1Running = pt1Live && pt1Val > 1.5;
-  const pump2Running = pt2Live && pt2Val > 1.5;
-
-  const fallbackPtValue = useMemo(() => {
-    if (pump1Running && pump2Running) return (pt1Val + pt2Val) / 2;
-    if (pump1Running) return pt1Val;
-    if (pump2Running) return pt2Val;
-    if (pt1Live && pt2Live) return (pt1Val + pt2Val) / 2;
-    if (pt1Live) return pt1Val;
-    if (pt2Live) return pt2Val;
-    return 0;
-  }, [pump1Running, pump2Running, pt1Val, pt2Val, pt1Live, pt2Live]);
-
-  const usingFallback = !canonicalLive && (pt1Live || pt2Live);
-  const combinedPtValue = canonicalLive
-    ? (canonicalTag?.value ?? 0)
-    : usingFallback
-      ? fallbackPtValue
-      : (canonicalTag?.value ?? 0);
-
-  let connection: ConnectionState = canonicalConn;
-  if (usingFallback) {
-    const livePtConns = [pt1Live ? pt1Conn : null, pt2Live ? pt2Conn : null].filter(Boolean) as ConnectionState[];
-    if (livePtConns.length > 0 && livePtConns.every(c => c === 'stale')) {
-      connection = 'stale';
-    } else {
-      connection = combinedPtValue === 0 ? 'inactive' : 'connected';
-    }
-  }
-
-  const isOffline = connection === 'no-data';
-  const isStale = connection === 'stale';
   const tag = canonicalTag || {
     id: combinedId, label: 'Combined Pressure (P1+P2)', unit: 'Bar', value: combinedPtValue,
     min: 0, max: 10, timestamp: new Date(), status: 'unknown' as const, isActive: true,
   };
-
-  const displayTime = canonicalLive
-    ? (canonicalTag?.lastDataTime ?? canonicalTag?.timestamp)
-    : usingFallback
-      ? (pt1Tag?.lastDataTime ?? pt2Tag?.lastDataTime ?? canonicalTag?.lastDataTime ?? tag.timestamp)
-      : canonicalTag?.lastDataTime;
 
   const handleAlarmSave = (settings: AlarmSettings) => {
     updateTagAlarmSettings(section, tag.id, settings);
@@ -179,7 +130,7 @@ const CombinedPtCard: React.FC<{
     return <WifiOff className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-destructive animate-pulse shrink-0" />;
   };
 
-  const age = isStale ? formatRelativeAge(displayTime) : '';
+  const age = displayTime ? formatRelativeAge(displayTime) : '';
   const timeText = displayTime ? formatLastTimestamp(displayTime) : (tag.timestamp ? formatLastTimestamp(tag.timestamp) : '--:--:--');
 
   return (
@@ -254,9 +205,11 @@ const CombinedPtCard: React.FC<{
           )}
           <div className="flex items-center gap-1 mt-1">
             {connection === 'connected' && <div className="w-1.5 h-1.5 rounded-full bg-success pulse-live shrink-0" />}
+            {connection === 'inactive' && <div className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />}
             {connection === 'stale' && <div className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />}
+            {connection === 'no-data' && <div className="w-1.5 h-1.5 rounded-full bg-destructive shrink-0" />}
             <span className={`text-[9px] sm:text-[10px] font-mono truncate ${isStale ? 'text-amber-500' : 'text-muted-foreground'}`}>
-              {isStale && age ? `${age} · ${timeText}` : isOffline && !canonicalTag?.lastDataTime ? 'No signal' : timeText}
+              {isOffline && !canonicalTag?.lastDataTime ? 'No signal' : age ? `${age} · ${timeText}` : timeText}
             </span>
           </div>
         </div>
@@ -403,10 +356,7 @@ const IntakePage: React.FC = () => {
             <div className="p-2 rounded-xl bg-primary/10 shrink-0">
               <IntakeIcon size={36} />
             </div>
-            <div className="min-w-0">
-              <IntakeHeaderStatus tags={intakeTags} />
-              <p className="text-sm text-muted-foreground">{installedCount} instruments monitoring</p>
-            </div>
+            <IntakeHeaderStatus tags={intakeTags} installedCount={installedCount} />
           </div>
           <div className="flex items-center gap-2 sm:gap-3 flex-wrap shrink-0">
             {/* Cards / Process View Toggle */}

@@ -34,15 +34,18 @@ const StatusBar = memo(forwardRef<HTMLDivElement>((_, ref) => {
     if (conn !== 'no-data') {
       activeCount++;
       if (conn === 'stale') staleCount++;
-    }
-    if (t.lastDataTime) {
-      const ms = new Date(t.lastDataTime).getTime();
-      if (ms > latestTelemetryMs) latestTelemetryMs = ms;
+      if (t.lastDataTime) {
+        const ms = new Date(t.lastDataTime).getTime();
+        if (Number.isFinite(ms) && ms > latestTelemetryMs) latestTelemetryMs = ms;
+      }
     }
   }
 
   const telemetryAgeSec = latestTelemetryMs > 0
     ? Math.max(0, Math.floor((currentTime.getTime() - latestTelemetryMs) / 1000))
+    : null;
+  const ageText = telemetryAgeSec !== null
+    ? (telemetryAgeSec < 120 ? `${telemetryAgeSec}s` : `${Math.floor(telemetryAgeSec / 60)}m`)
     : null;
 
   let freshnessLabel = 'Offline';
@@ -51,15 +54,15 @@ const StatusBar = memo(forwardRef<HTMLDivElement>((_, ref) => {
 
   if (activeCount > 0) {
     if (staleCount === activeCount) {
-      freshnessLabel = telemetryAgeSec !== null ? `Stale (${telemetryAgeSec}s)` : 'Stale';
+      freshnessLabel = ageText ? `Stale (${ageText})` : 'Stale';
       freshnessColorClass = 'text-amber-500';
       dotClass = 'bg-amber-500';
     } else {
-      freshnessLabel = telemetryAgeSec !== null && telemetryAgeSec >= 5 ? `Live (${telemetryAgeSec}s)` : 'Live';
+      freshnessLabel = ageText && telemetryAgeSec !== null && telemetryAgeSec >= 5 ? `Live · ${ageText}` : 'Live';
       freshnessColorClass = 'text-success';
       dotClass = 'bg-success pulse-live';
     }
-  } else if (isConnected) {
+  } else if (isConnected || isConnecting) {
     freshnessLabel = 'No Telemetry';
     freshnessColorClass = 'text-amber-500';
     dotClass = 'bg-amber-500';

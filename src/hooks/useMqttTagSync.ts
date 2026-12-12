@@ -10,7 +10,13 @@ import {
   VALID_OHT_KEYS, VALID_INTAKE_KEYS, VALID_WTP_KEYS,
   BuaBicchiyaSensor, PT_TO_PUMP_MAP, normalizeOhtMqttKey, normalizeWtpMqttKey, normalizeIntakeMqttKey,
 } from '@/config/buaBicchiyaSensors';
-import { OFFLINE_AFTER_MS } from '@/hooks/useTagConnection';
+import {
+  getStationKey,
+  getStationThresholds,
+  getTagConnection,
+  getTagThresholds,
+  recordStationPacket,
+} from '@/hooks/useTagConnection';
 
 interface TagUpdate {
   tagId: string;
@@ -57,6 +63,122 @@ const isAbnormalReading = (sensor: BuaBicchiyaSensor, value: number): boolean =>
   }
 };
 
+export const SCADA_STATION_KEYS = ['intake', 'wtp', 'oht:OHT-1', 'oht:OHT-2', 'oht:OHT-3'] as const;
+
+export const isTagFreshlyConnected = (
+  tag?: TagData | null,
+  nowMs: number = Date.now()
+): boolean => Boolean(tag && tag.status === 'connected' && getTagConnection(tag, nowMs) !== 'no-data');
+
+/** Atomically apply all mapped readings & derived pump updates for a single MQTT packet. */
+export const applyTagUpdates = (
+  prev: TagData[],
+  updates: Map<string, number>,
+  packetTime: Date,
+  topic: string
+): TagData[] => {
+  if (updates.size === 0) return prev;
+  let changed = false;
+  const next = prev.map(t => {
+    const nextValue = updates.get(t.id);
+    if (nextValue === undefined) return t;
+    changed = true;
+    return {
+      ...t,
+      value: nextValue,
+      timestamp: packetTime,
+      source: 'mqtt' as const,
+      mqttTopic: topic,
+      isActive: true,
+      lastDataTime: packetTime,
+      status: 'connected' as const,
+    };
+  });
+  return changed ? next : prev;
+};
+
+/** Determine whether all observed SCADA stations are simultaneously past their adaptive offline cutoffs. */
+export const isGatewayOfflineFromMap = (
+  lastMessageMap: Map<string, number>,
+  nowTime: number,
+  allTags: TagData[] = []
+): boolean => {
+  const observedStations = SCADA_STATION_KEYS.filter(key => (lastMessageMap.get(key) || 0) > 0);
+  const hasIntake = (lastMessageMap.get('intake') || 0) > 0;
+  const hasWtp = (lastMessageMap.get('wtp') || 0) > 0;
+  const hasOht =
+    (lastMessageMap.get('oht:OHT-1') || 0) > 0 ||
+    (lastMessageMap.get('oht:OHT-2') || 0) > 0 ||
+    (lastMessageMap.get('oht:OHT-3') || 0) > 0;
+
+  if (!(hasIntake && hasWtp && hasOht) && observedStations.length < 3) {
+    return false;
+  }
+
+  const allObservedExpired = observedStations.every(key => {
+    const last = lastMessageMap.get(key) || 0;
+    const { offlineAfterMs } = getStationThresholds(key);
+    return nowTime - last > offlineAfterMs;
+  });
+
+  if (!allObservedExpired) return false;
+
+  const anyFreshTag = allTags.some(tag => {
+    if (tag.notInstalled || !tag.lastDataTime || tag.status !== 'connected') return false;
+    const lastMs = new Date(tag.lastDataTime).getTime();
+    if (!Number.isFinite(lastMs)) return false;
+    return nowTime - lastMs <= getTagThresholds(tag).offlineAfterMs;
+  });
+
+  return !anyFreshTag;
+};
+
+export interface WatchdogEvaluation {
+  nextTags: TagData[];
+  changed: boolean;
+  disconnectAlarms: TagData[];
+}
+
+/**
+ * Evaluate tag freshness against per-station adaptive offline thresholds.
+ * Transitions both 'mqtt' and 'historian' tags to 'disconnected' once expired,
+ * while emitting disconnect alarms only for live 'mqtt' tags.
+ */
+export const evaluateWatchdogTags = (
+  tags: TagData[],
+  nowTime: number,
+  lastTagPacketMs?: Map<string, number>
+): WatchdogEvaluation => {
+  let changed = false;
+  const disconnectAlarms: TagData[] = [];
+
+  const nextTags = tags.map(tag => {
+    if ((tag.source !== 'mqtt' && tag.source !== 'historian') || !tag.lastDataTime) {
+      return tag;
+    }
+
+    const rawLastMs = new Date(tag.lastDataTime).getTime();
+    if (!Number.isFinite(rawLastMs)) return tag;
+
+    const recordedMs = lastTagPacketMs?.get(tag.id);
+    const effectiveLastMs = recordedMs !== undefined ? Math.max(rawLastMs, recordedMs) : rawLastMs;
+    const elapsed = nowTime - effectiveLastMs;
+    const { offlineAfterMs } = getTagThresholds(tag);
+
+    if (elapsed > offlineAfterMs && tag.status !== 'disconnected') {
+      changed = true;
+      if (tag.source === 'mqtt') {
+        disconnectAlarms.push(tag);
+      }
+      return { ...tag, status: 'disconnected' as const };
+    }
+
+    return tag;
+  });
+
+  return { nextTags: changed ? nextTags : tags, changed, disconnectAlarms };
+};
+
 export const useMqttTagSync = (
   intakeTags: TagData[],
   ohtTags: TagData[],
@@ -88,13 +210,18 @@ export const useMqttTagSync = (
   const massBalanceTracker = useRef<Map<string, { startLevel: number; timestamp: number }>>(new Map());
   // Pump start times tracker for short cycling watchdog: pumpId -> startTimestamps[]
   const pumpStartHistory = useRef<Map<string, number[]>>(new Map());
-  // Timestamp tracker for the last received message per section (TDM Case E Gateway check)
+  // Timestamp tracker for the last received message per stationKey (TDM Case E Gateway check)
   const lastMessageTime = useRef<Map<string, number>>(new Map());
+  // Per-tag latest live packet timestamp & disconnect alarm deduplication
+  const lastTagPacketMsRef = useRef<Map<string, number>>(new Map());
+  const disconnectNotifiedRef = useRef<Set<string>>(new Set());
 
   // Keep refs to latest tag lists so helpers never read stale React closures
   const intakeTagsRef = useRef<TagData[]>(intakeTags);
+  const ohtTagsRef = useRef<TagData[]>(ohtTags);
   const wtpTagsRef = useRef<TagData[]>(wtpTags);
   intakeTagsRef.current = intakeTags;
+  ohtTagsRef.current = ohtTags;
   wtpTagsRef.current = wtpTags;
 
   // Helper to determine if pressure alarm should be suppressed due to no flow
@@ -102,7 +229,8 @@ export const useMqttTagSync = (
     sensorId: string,
     currentTags: TagData[],
     latestValues: Map<string, number>,
-    incomingSensorIds: Set<string>
+    incomingSensorIds: Set<string>,
+    nowTime: number
   ): boolean => {
     const getSectionFlowValue = (sec: 'intake' | 'wtp', flowTagId: string): number => {
       if (incomingSensorIds.has(flowTagId)) {
@@ -113,8 +241,8 @@ export const useMqttTagSync = (
       const localTags = sec === 'intake' ? intakeTagsRef.current : wtpTagsRef.current;
       const localFlow = localTags.find(t => t.id === flowTagId);
 
-      // If local flow sensor is online and valid, use it
-      if (localFlow && localFlow.status === 'connected' && localFlow.value !== null) {
+      // If local flow sensor is online and valid (mqtt or fresh historian), use it
+      if (localFlow && isTagFreshlyConnected(localFlow, nowTime) && localFlow.value !== null) {
         return localFlow.value;
       }
 
@@ -122,7 +250,7 @@ export const useMqttTagSync = (
       const crossTags = sec === 'intake' ? wtpTagsRef.current : intakeTagsRef.current;
       const crossFlowId = sec === 'intake' ? 'WTP-Flow-IN' : 'INT-Flow';
       const crossFlow = crossTags.find(t => t.id === crossFlowId);
-      if (crossFlow && crossFlow.status === 'connected' && crossFlow.value !== null) {
+      if (crossFlow && isTagFreshlyConnected(crossFlow, nowTime) && crossFlow.value !== null) {
         return crossFlow.value;
       }
 
@@ -146,7 +274,7 @@ export const useMqttTagSync = (
           if (liveVal !== undefined) return liveVal < 1.0;
         }
         const flowTag = currentTags.find(t => t.id === flowTagId);
-        if (!flowTag || flowTag.status !== 'connected' || flowTag.value === null) {
+        if (!isTagFreshlyConnected(flowTag, nowTime) || flowTag?.value === null) {
           return false; // local flow sensor offline, disable suppression
         }
         return flowTag.value < 1.0;
@@ -157,17 +285,14 @@ export const useMqttTagSync = (
 
   useEffect(() => {
     disconnectCheckInterval.current = setInterval(() => {
-      const now = new Date();
-      const nowTime = now.getTime();
-      
-      // Check for Central Gateway Offline isolation (TDM Layer 2)
-      const intakeLast = lastMessageTime.current.get('intake') || 0;
-      const wtpLast = lastMessageTime.current.get('wtp') || 0;
-      const ohtLast = lastMessageTime.current.get('oht') || 0;
+      const nowTime = Date.now();
 
-      const isGatewayOffline = (intakeLast > 0 && nowTime - intakeLast > OFFLINE_AFTER_MS) &&
-                               (wtpLast > 0 && nowTime - wtpLast > OFFLINE_AFTER_MS) &&
-                               (ohtLast > 0 && nowTime - ohtLast > OFFLINE_AFTER_MS);
+      // Check for Central Gateway Offline isolation using per-station adaptive thresholds
+      const isGatewayOffline = isGatewayOfflineFromMap(
+        lastMessageTime.current,
+        nowTime,
+        [...intakeTagsRef.current, ...ohtTagsRef.current, ...wtpTagsRef.current]
+      );
 
       if (isGatewayOffline) {
         const gwKey = 'SCADA-Gateway-Offline';
@@ -185,14 +310,12 @@ export const useMqttTagSync = (
           });
         }
 
-        // Mark all tags as disconnected silently to prevent individual alarm storms
+        // Mark all expired tags as disconnected silently to prevent individual alarm storms
         const silenceDisconnectTags = (setter: React.Dispatch<React.SetStateAction<TagData[]>>) => {
-          setter(prev => prev.map(tag => {
-            if (tag.source === 'mqtt' && tag.status !== 'disconnected') {
-              return { ...tag, status: 'disconnected' as const };
-            }
-            return tag;
-          }));
+          setter(prev => {
+            const evaluated = evaluateWatchdogTags(prev, nowTime, lastTagPacketMsRef.current);
+            return evaluated.changed ? evaluated.nextTags : prev;
+          });
         };
         silenceDisconnectTags(setIntakeTags);
         silenceDisconnectTags(setOhtTags);
@@ -203,33 +326,42 @@ export const useMqttTagSync = (
       // Clear gateway offline once network is restored
       alarmActiveSince.current.delete('SCADA-Gateway-Offline');
 
-      // Individual watchdog timeouts with 3-packet GSM grace timeouts (TDM Layer 2)
-      const checkTags = (setter: React.Dispatch<React.SetStateAction<TagData[]>>) => {
-        setter(prev => prev.map(tag => {
-          if (tag.source === 'mqtt' && tag.lastDataTime) {
-            const elapsed = nowTime - tag.lastDataTime.getTime();
-            const timeout = OFFLINE_AFTER_MS; // Aligned with useTagConnection offline threshold (120s)
-            if (elapsed > timeout && tag.status !== 'disconnected') {
-              const msg = `Communication Loss: ${tag.label} (${tag.id}) is offline (No cellular GPRS data for ${Math.round(elapsed / 1000)}s)`;
-              addAlarm({
-                tagId: tag.id,
-                tagConfigId: tag.dbId,
-                label: tag.label,
-                value: 0,
-                unit: '',
-                type: 'Disconnect',
-                message: msg,
-                section: tag.section,
-              });
-              return { ...tag, status: 'disconnected' as const };
-            }
-          }
-          return tag;
-        }));
+      // Individual watchdog timeouts using per-station adaptive thresholds
+      const checkTags = (
+        tagsRef: React.MutableRefObject<TagData[]>,
+        setter: React.Dispatch<React.SetStateAction<TagData[]>>
+      ) => {
+        const refEval = evaluateWatchdogTags(tagsRef.current, nowTime, lastTagPacketMsRef.current);
+        if (!refEval.changed) return;
+
+        for (const tag of refEval.disconnectAlarms) {
+          if (disconnectNotifiedRef.current.has(tag.id)) continue;
+          disconnectNotifiedRef.current.add(tag.id);
+          const rawLastMs = tag.lastDataTime ? new Date(tag.lastDataTime).getTime() : nowTime;
+          const recordedMs = lastTagPacketMsRef.current.get(tag.id);
+          const effectiveLastMs = recordedMs !== undefined ? Math.max(rawLastMs, recordedMs) : rawLastMs;
+          const elapsed = Math.max(0, nowTime - effectiveLastMs);
+          const msg = `Communication Loss: ${tag.label} (${tag.id}) is offline (No cellular GPRS data for ${Math.round(elapsed / 1000)}s)`;
+          addAlarm({
+            tagId: tag.id,
+            tagConfigId: tag.dbId,
+            label: tag.label,
+            value: 0,
+            unit: '',
+            type: 'Disconnect',
+            message: msg,
+            section: tag.section,
+          });
+        }
+
+        setter(prev => {
+          const evaluated = evaluateWatchdogTags(prev, nowTime, lastTagPacketMsRef.current);
+          return evaluated.changed ? evaluated.nextTags : prev;
+        });
       };
-      checkTags(setIntakeTags);
-      checkTags(setOhtTags);
-      checkTags(setWtpTags);
+      checkTags(intakeTagsRef, setIntakeTags);
+      checkTags(ohtTagsRef, setOhtTags);
+      checkTags(wtpTagsRef, setWtpTags);
     }, 1000);
     return () => { if (disconnectCheckInterval.current) clearInterval(disconnectCheckInterval.current); };
   }, [addAlarm, setIntakeTags, setOhtTags, setWtpTags]);
@@ -306,23 +438,22 @@ export const useMqttTagSync = (
     if (section === 'oht') {
       sensors = ALL_OHT_SENSORS.filter(s => !subsection || s.subsection === subsection);
       setter = setOhtTags;
-      tags = ohtTags;
+      tags = ohtTagsRef.current;
       validKeys = VALID_OHT_KEYS;
     } else if (section === 'intake') {
       sensors = INTAKE_SENSORS;
       setter = setIntakeTags;
-      tags = intakeTags;
+      tags = intakeTagsRef.current;
       validKeys = VALID_INTAKE_KEYS;
     } else if (section === 'wtp') {
       sensors = WTP_SENSORS;
       setter = setWtpTags;
-      tags = wtpTags;
+      tags = wtpTagsRef.current;
       validKeys = VALID_WTP_KEYS;
     } else return;
 
-    // Track the message timestamp per section to isolate global connection loss (Layer 2 watchdog)
     const nowTime = Date.now();
-    lastMessageTime.current.set(section, nowTime);
+    const stationKey = getStationKey(section, subsection);
 
     // Build map of latest values in this message cycle to support MIV cross-checks
     const latestValues = new Map<string, number>();
@@ -351,8 +482,12 @@ export const useMqttTagSync = (
       incomingSensorIds.add(sensor.id);
     }
 
+    const isFreshOrIncoming = (tag?: TagData | null, id?: string): boolean =>
+      (id ? incomingSensorIds.has(id) : false) || isTagFreshlyConnected(tag, nowTime);
+
     // Track processed sensor IDs in this message cycle to avoid duplicate updates from alias keys
     const processedSensorIds = new Set<string>();
+    const pendingUpdates = new Map<string, number>();
 
     for (const [rawKey, rawValue] of Object.entries(payload)) {
       const mqttKey = normalizeKeyForSection(rawKey);
@@ -409,7 +544,7 @@ export const useMqttTagSync = (
       // --- MLTCV Layer 1: Rate-of-Change (ROC) Telemetry Limiter ---
       const prevVal = existingTag ? existingTag.value : null;
       let rawValueAdjusted = value;
-      if (prevVal !== null && existingTag.status === 'connected') {
+      if (prevVal !== null && isTagFreshlyConnected(existingTag, nowTime)) {
         const delta = Math.abs(value - prevVal);
         if (sensor.instrumentType === 'pt' || sensor.instrumentType === 'combined_pt') {
           if (delta > 3.0) { // Clamping instantaneous spikes > 3.0 Bar
@@ -464,7 +599,7 @@ export const useMqttTagSync = (
       // --- MLTCV Layer 3: Level vs Flow Validation (Echo Jitter Protection) ---
       const hasMeteredInflow =
         sensorId === 'WTP-LT-CW' || (sensorId.startsWith('OHT') && sensorId.endsWith('-LT'));
-      if (hasMeteredInflow && prevVal !== null && existingTag.status === 'connected') {
+      if (hasMeteredInflow && prevVal !== null && isTagFreshlyConnected(existingTag, nowTime)) {
         const levelDelta = displayValue - prevVal;
         if (levelDelta > 1.0) { // level rose by > 1.0%
           let isFlowActive = false;
@@ -504,11 +639,13 @@ export const useMqttTagSync = (
       const lastValEntry = lastValueTracker.current.get(sensorId);
       let sectionFlowActive = false;
       if (section === 'intake') {
-        const flowTag = intakeTags.find(t => t.id === 'INT-Flow');
-        sectionFlowActive = flowTag ? flowTag.value > 10.0 : false;
+        const flowTag = intakeTagsRef.current.find(t => t.id === 'INT-Flow');
+        const flowVal = latestValues.get('INT-Flow') ?? (flowTag ? flowTag.value : 0);
+        sectionFlowActive = isFreshOrIncoming(flowTag, 'INT-Flow') && flowVal > 10.0;
       } else if (section === 'wtp') {
-        const flowTag = wtpTags.find(t => t.id === 'WTP-Flow-IN');
-        sectionFlowActive = flowTag ? flowTag.value > 10.0 : false;
+        const flowTag = wtpTagsRef.current.find(t => t.id === 'WTP-Flow-IN');
+        const flowVal = latestValues.get('WTP-Flow-IN') ?? (flowTag ? flowTag.value : 0);
+        sectionFlowActive = isFreshOrIncoming(flowTag, 'WTP-Flow-IN') && flowVal > 10.0;
       }
       
       if (sensor.type === 'analog' && sectionFlowActive) {
@@ -534,7 +671,7 @@ export const useMqttTagSync = (
       }
 
       // --- Standard Alarm validation (with 15s Debounce, Suppression & Watchdog blocks) ---
-      const isTagConnected = existingTag ? existingTag.status === 'connected' : true;
+      const isTagConnected = existingTag ? isFreshOrIncoming(existingTag, sensorId) : true;
       if (existingTag && sensor.type === 'analog' && isTagConnected) {
         const defaults = getDefaultSetpoints(sensor);
         const highThreshold = existingTag.highSetpoint ?? defaults.high ?? existingTag.max;
@@ -547,16 +684,18 @@ export const useMqttTagSync = (
         // Suppress alarms if pressure is low but pump is stopped (Condition 2)
         let suppressed = false;
         if (isLowAlarm && (sensor.instrumentType === 'pt' || sensor.instrumentType === 'combined_pt')) {
-          suppressed = isPressureSuppressed(sensorId, tags, latestValues, incomingSensorIds);
+          suppressed = isPressureSuppressed(sensorId, tags, latestValues, incomingSensorIds, nowTime);
         }
 
         // MLTCV Layer 3: Low Pressure Consensus check
         if (isLowAlarm && (sensor.instrumentType === 'pt' || sensor.instrumentType === 'combined_pt')) {
           let hasFlow = false;
           if (section === 'intake') {
-            hasFlow = (latestValues.get('INT-Flow') || 0) > 5.0;
+            const flowTag = tags.find(t => t.id === 'INT-Flow');
+            hasFlow = isFreshOrIncoming(flowTag, 'INT-Flow') && (latestValues.get('INT-Flow') || 0) > 5.0;
           } else if (section === 'wtp') {
-            hasFlow = (latestValues.get('WTP-Flow-IN') || 0) > 5.0;
+            const flowTag = tags.find(t => t.id === 'WTP-Flow-IN');
+            hasFlow = isFreshOrIncoming(flowTag, 'WTP-Flow-IN') && (latestValues.get('WTP-Flow-IN') || 0) > 5.0;
           }
           if (!hasFlow) suppressed = true; // Block low pressure alarm if pump is not pumping
         }
@@ -593,12 +732,16 @@ export const useMqttTagSync = (
         // DSMC Rule 1: Flow-based status correction
         let isFlowActive = false;
         if (section === 'intake') {
-          const intakeFlow = latestValues.get('INT-Flow') || 0;
-          const wtpFlowIn = latestValues.get('WTP-Flow-IN') || 0;
+          const intFlowTag = tags.find(t => t.id === 'INT-Flow');
+          const intakeFlow = isFreshOrIncoming(intFlowTag, 'INT-Flow') ? (latestValues.get('INT-Flow') || 0) : 0;
+          const crossWtpFlowTag = wtpTagsRef.current.find(t => t.id === 'WTP-Flow-IN');
+          const wtpFlowIn = isTagFreshlyConnected(crossWtpFlowTag, nowTime) ? crossWtpFlowTag!.value : 0;
           isFlowActive = intakeFlow > 10.0 || wtpFlowIn > 10.0;
         } else if (section === 'wtp') {
-          const wtpFlowIn = latestValues.get('WTP-Flow-IN') || 0;
-          const intakeFlow = latestValues.get('INT-Flow') || 0;
+          const wtpFlowTag = tags.find(t => t.id === 'WTP-Flow-IN');
+          const wtpFlowIn = isFreshOrIncoming(wtpFlowTag, 'WTP-Flow-IN') ? (latestValues.get('WTP-Flow-IN') || 0) : 0;
+          const crossIntFlowTag = intakeTagsRef.current.find(t => t.id === 'INT-Flow');
+          const intakeFlow = isTagFreshlyConnected(crossIntFlowTag, nowTime) ? crossIntFlowTag!.value : 0;
           isFlowActive = wtpFlowIn > 10.0 || intakeFlow > 10.0;
         }
 
@@ -633,7 +776,7 @@ export const useMqttTagSync = (
       if (sensor.instrumentType === 'pt' && pumpValue === 1 && section === 'wtp') {
         const kwTag = tags.find(t => t.id === 'WTP-KW');
         const kwVal = latestValues.get('WTP-KW') || 0;
-        const isKwHealthy = kwTag && kwTag.status === 'connected' && !kwTag.notInstalled;
+        const isKwHealthy = isFreshOrIncoming(kwTag, 'WTP-KW') && !kwTag?.notInstalled;
         if (isKwHealthy && kwVal < 2.0) {
           pumpValue = 0; // Force OFF
           const pumpId = PT_TO_PUMP_MAP[sensorId];
@@ -675,24 +818,11 @@ export const useMqttTagSync = (
         }
       }
 
-      // Update local state atomically
-      setter(prev => {
-        return prev.map(t => {
-          if (t.id === sensorId) {
-            return {
-              ...t, value: displayValue, timestamp: new Date(), source: 'mqtt' as const,
-              mqttTopic: topic, isActive: true, lastDataTime: new Date(), status: 'connected' as const
-            };
-          }
-          if (pumpId && t.id === pumpId && pumpValue !== null) {
-            return {
-              ...t, value: pumpValue, timestamp: new Date(), source: 'mqtt' as const,
-              mqttTopic: topic, isActive: true, lastDataTime: new Date(), status: 'connected' as const
-            };
-          }
-          return t;
-        });
-      });
+      // Queue tag & derived pump updates for one atomic state commit after the loop
+      pendingUpdates.set(sensorId, displayValue);
+      if (pumpId && pumpValue !== null) {
+        pendingUpdates.set(pumpId, pumpValue);
+      }
 
       // Smart save decision: backend scada-ingest logs 5-minute snapshots steadily;
       // browser only writes immediate digital state_change or alarm threshold events
@@ -719,6 +849,27 @@ export const useMqttTagSync = (
       } else if (!prev) {
         lastSaved.current.set(key, { value: displayValue, at: nowSave, inAlarm: abnormalNow });
       }
+    }
+
+    if (pendingUpdates.size > 0) {
+      const packetTime = new Date(nowTime);
+      lastMessageTime.current.set(stationKey, nowTime);
+      recordStationPacket(stationKey, nowTime);
+
+      for (const updatedTagId of pendingUpdates.keys()) {
+        lastTagPacketMsRef.current.set(updatedTagId, nowTime);
+        disconnectNotifiedRef.current.delete(updatedTagId);
+      }
+
+      if (section === 'oht') {
+        ohtTagsRef.current = applyTagUpdates(ohtTagsRef.current, pendingUpdates, packetTime, topic);
+      } else if (section === 'intake') {
+        intakeTagsRef.current = applyTagUpdates(intakeTagsRef.current, pendingUpdates, packetTime, topic);
+      } else if (section === 'wtp') {
+        wtpTagsRef.current = applyTagUpdates(wtpTagsRef.current, pendingUpdates, packetTime, topic);
+      }
+
+      setter(prev => applyTagUpdates(prev, pendingUpdates, packetTime, topic));
     }
 
     // ==========================================
@@ -809,10 +960,10 @@ export const useMqttTagSync = (
       const flowTag = tags.find(t => t.id === 'WTP-Flow-IN');
       const ptTag = tags.find(t => t.id === 'WTP-CombinedPT1');
       
-      const isFlowActive = flowTag && flowTag.status === 'connected' && flowIn > 120.0;
-      const isPressureLow = ptTag && ptTag.status === 'connected' && combinedPT < 0.6;
+      const isFlowActive = isFreshOrIncoming(flowTag, 'WTP-Flow-IN') && flowIn > 120.0;
+      const isPressureLow = isFreshOrIncoming(ptTag, 'WTP-CombinedPT1') && combinedPT < 0.6;
 
-      if (isFlowActive && isPressureLow) {
+      if (isFlowActive && isPressureLow && ptTag) {
         const burstKey = 'WTP-PipelineBurst';
         const burstStart = alarmActiveSince.current.get(burstKey);
         if (!burstStart) {
@@ -876,14 +1027,14 @@ export const useMqttTagSync = (
         const ptVal = latestValues.get(ptId) || 0;
         const ptTag = tags.find(t => t.id === ptId);
         
-        const isPtActive = ptTag && ptTag.status === 'connected' && ptVal > 1.8;
+        const isPtActive = isFreshOrIncoming(ptTag, ptId) && ptVal > 1.8;
         const kwTag = tags.find(t => t.id === 'WTP-KW');
-        const isKwActive = kwTag && kwTag.status === 'connected' && !kwTag.notInstalled && kwVal > 10.0;
-        const kwMissing = !kwTag || kwTag.status !== 'connected' || kwTag.notInstalled;
+        const isKwActive = isFreshOrIncoming(kwTag, 'WTP-KW') && !kwTag?.notInstalled && kwVal > 10.0;
+        const kwMissing = !kwTag || kwTag.notInstalled || !isFreshOrIncoming(kwTag, 'WTP-KW');
         
         const isPumpRunning = isPtActive && (isKwActive || kwMissing);
         const flowTag = tags.find(t => t.id === 'WTP-Flow-IN');
-        const isFlowLow = flowTag && flowTag.status === 'connected' && flowIn < 40.0;
+        const isFlowLow = isFreshOrIncoming(flowTag, 'WTP-Flow-IN') && flowIn < 40.0;
 
         if (isPumpRunning && isFlowLow) {
           const effKey = `${pumpId}-Efficiency`;
@@ -918,10 +1069,10 @@ export const useMqttTagSync = (
       const flowTag = tags.find(t => t.id === 'WTP-Flow-IN');
       const ltTag = tags.find(t => t.id === 'WTP-LT-CW');
       
-      const isFlowActive = flowTag && flowTag.status === 'connected' && flowIn > 40.0;
-      const isLtHealthy = ltTag && ltTag.status === 'connected';
+      const isFlowActive = isFreshOrIncoming(flowTag, 'WTP-Flow-IN') && flowIn > 40.0;
+      const isLtHealthy = Boolean(ltTag && isFreshOrIncoming(ltTag, 'WTP-LT-CW'));
       
-      if (isFlowActive && isLtHealthy && arePumpsOff) {
+      if (isFlowActive && isLtHealthy && ltTag && arePumpsOff) {
         const tracker = massBalanceTracker.current.get('WTP-LT-CW');
         if (!tracker) {
           massBalanceTracker.current.set('WTP-LT-CW', { startLevel: level, timestamp: nowTime });
@@ -963,10 +1114,10 @@ export const useMqttTagSync = (
         const flowTag = tags.find(t => t.id === flowId);
         const ltTag = tags.find(t => t.id === ltId);
         
-        const isFlowActive = flowTag && flowTag.status === 'connected' && flowIn > 15.0;
-        const isLtHealthy = ltTag && ltTag.status === 'connected';
+        const isFlowActive = isFreshOrIncoming(flowTag, flowId) && flowIn > 15.0;
+        const isLtHealthy = Boolean(ltTag && isFreshOrIncoming(ltTag, ltId));
         
-        if (isFlowActive && isLtHealthy) {
+        if (isFlowActive && isLtHealthy && ltTag) {
           const tracker = massBalanceTracker.current.get(ltId);
           if (!tracker) {
             massBalanceTracker.current.set(ltId, { startLevel: level, timestamp: nowTime });
@@ -1008,12 +1159,12 @@ export const useMqttTagSync = (
       const clTag = tags.find(t => t.id === 'WTP-CL');
       const taTag = tags.find(t => t.id === 'WTP-TA');
       
-      const isFlowActive = flowTag && flowTag.status === 'connected' && flowIn > 15.0;
-      const isPhHealthy = phTag && phTag.status === 'connected';
-      const isClHealthy = clTag && clTag.status === 'connected';
-      const isTaHealthy = taTag && taTag.status === 'connected';
+      const isFlowActive = isFreshOrIncoming(flowTag, 'WTP-Flow-IN') && flowIn > 15.0;
+      const isPhHealthy = Boolean(phTag && isFreshOrIncoming(phTag, 'WTP-PH'));
+      const isClHealthy = Boolean(clTag && isFreshOrIncoming(clTag, 'WTP-CL'));
+      const isTaHealthy = Boolean(taTag && isFreshOrIncoming(taTag, 'WTP-TA'));
       
-      if (isFlowActive && isPhHealthy && isClHealthy && isTaHealthy) {
+      if (isFlowActive && isPhHealthy && isClHealthy && isTaHealthy && phTag) {
         const isPhUnsafe = ph < 6.5 || ph > 8.5;
         const isClUnsafe = chlorine < 0.2 || chlorine > 1.5;
         const isTaUnsafe = turbidity > 5.0;
@@ -1053,11 +1204,13 @@ export const useMqttTagSync = (
         const flowTag = tags.find(t => t.id === flowId);
         
         // Check if all pumping stations are OFF
-        const intakeFlow = latestValues.get('INT-Flow') || 0;
-        const wtpFlow = latestValues.get('WTP-Flow-IN') || 0;
+        const intFlowTag = intakeTagsRef.current.find(t => t.id === 'INT-Flow');
+        const wtpFlowTag = wtpTagsRef.current.find(t => t.id === 'WTP-Flow-IN');
+        const intakeFlow = isTagFreshlyConnected(intFlowTag, nowTime) ? intFlowTag!.value : 0;
+        const wtpFlow = isTagFreshlyConnected(wtpFlowTag, nowTime) ? wtpFlowTag!.value : 0;
         const arePumpsOff = intakeFlow < 2.0 && wtpFlow < 2.0;
         
-        if (arePumpsOff && flowTag && flowTag.status === 'connected' && flowIn > 5.0) {
+        if (arePumpsOff && flowTag && isFreshOrIncoming(flowTag, flowId) && flowIn > 5.0) {
           const leakKey = `${flowId}-BackflowLeak`;
           const leakStart = alarmActiveSince.current.get(leakKey);
           if (!leakStart) {
@@ -1084,10 +1237,10 @@ export const useMqttTagSync = (
       const flowTag = tags.find(t => t.id === 'INT-Flow');
       const ptTag = tags.find(t => t.id === 'INT-CombinedPT');
       
-      const isFlowNormal = flowTag && flowTag.status === 'connected' && intFlow >= 60.0 && intFlow <= 100.0;
-      const isPTConnected = ptTag && ptTag.status === 'connected';
+      const isFlowNormal = isFreshOrIncoming(flowTag, 'INT-Flow') && intFlow >= 60.0 && intFlow <= 100.0;
+      const isPTConnected = Boolean(ptTag && isFreshOrIncoming(ptTag, 'INT-CombinedPT'));
       
-      if (isFlowNormal && isPTConnected) {
+      if (isFlowNormal && isPTConnected && ptTag) {
         const headLoss = combinedPT - 0.8; // 0.8 Bar is static elevation head
         if (headLoss > 3.5) { // Normal pipeline head loss is ~2.0 Bar. >3.5 indicates friction build-up/clogging.
           const frictionKey = 'INT-PipelineFriction';
@@ -1118,10 +1271,10 @@ export const useMqttTagSync = (
       const flowTag = tags.find(t => t.id === 'WTP-Flow-IN');
       const clTag = tags.find(t => t.id === 'WTP-CL');
       
-      const isFlowActive = flowTag && flowTag.status === 'connected' && flowIn > 30.0;
-      const isClConnected = clTag && clTag.status === 'connected';
+      const isFlowActive = isFreshOrIncoming(flowTag, 'WTP-Flow-IN') && flowIn > 30.0;
+      const isClConnected = Boolean(clTag && isFreshOrIncoming(clTag, 'WTP-CL'));
       
-      if (isFlowActive && isClConnected) {
+      if (isFlowActive && isClConnected && clTag) {
         // We track WTP-CL rate of change over 2 minutes
         let history = levelHistory.current.get('WTP-CL-Dosing') || [];
         history.push({ value: chlorine, timestamp: nowTime });
@@ -1164,20 +1317,20 @@ export const useMqttTagSync = (
       const ptTag = tags.find(t => t.id === ptId);
       const flowTag = tags.find(t => t.id === flowTagId);
 
-      const isPtHigh = ptTag && ptTag.status === 'connected' && ptVal > 1.8;
-      const isFlowNearZero = flowTag && flowTag.status === 'connected' && flowVal < minFlow;
+      const isPtHigh = isFreshOrIncoming(ptTag, ptId) && ptVal > 1.8;
+      const isFlowNearZero = isFreshOrIncoming(flowTag, flowTagId) && flowVal < minFlow;
 
       if (isPtHigh && isFlowNearZero) {
         // MLTCV Layer 3: Check Sump level to isolate empty sump shutdown (normal) vs closed valve fault
         let isSumpLow = false;
         if (section === 'intake') {
           const ltTag = tags.find(t => t.id === 'INT-LT');
-          const isLtAvailable = incomingSensorIds.has('INT-LT') || (ltTag && ltTag.status === 'connected');
+          const isLtAvailable = isFreshOrIncoming(ltTag, 'INT-LT');
           const sumpLevel = latestValues.get('INT-LT') ?? 0;
           isSumpLow = Boolean(isLtAvailable) && sumpLevel < 15.0; // 15% of 100%
         } else if (section === 'wtp') {
           const ltTag = tags.find(t => t.id === 'WTP-LT-CW');
-          const isLtAvailable = incomingSensorIds.has('WTP-LT-CW') || (ltTag && ltTag.status === 'connected');
+          const isLtAvailable = isFreshOrIncoming(ltTag, 'WTP-LT-CW');
           const sumpLevel = latestValues.get('WTP-LT-CW') ?? 0;
           isSumpLow = Boolean(isLtAvailable) && sumpLevel < 15.0; // 15% of 100%
         }
@@ -1225,9 +1378,9 @@ export const useMqttTagSync = (
       const pt2Tag = tags.find(t => t.id === 'INT-PT2');
       const ltTag = tags.find(t => t.id === 'INT-LT');
 
-      const isFlowActive = flowTag && flowTag.status === 'connected' && flowVal > 15.0;
+      const isFlowActive = isFreshOrIncoming(flowTag, 'INT-Flow') && flowVal > 15.0;
 
-      if (isFlowActive && pt1Tag && pt1Tag.status === 'connected' && pt2Tag && pt2Tag.status === 'connected' && pt1 < 0.2 && pt2 < 0.2) {
+      if (isFlowActive && pt1Tag && isFreshOrIncoming(pt1Tag, 'INT-PT1') && pt2Tag && isFreshOrIncoming(pt2Tag, 'INT-PT2') && pt1 < 0.2 && pt2 < 0.2) {
         const ptDiscKey = 'INT-PTDiscrepancy';
         const ptDiscStart = alarmActiveSince.current.get(ptDiscKey);
         if (!ptDiscStart) {
@@ -1244,7 +1397,7 @@ export const useMqttTagSync = (
         alarmActiveSince.current.delete('INT-PTDiscrepancy');
       }
 
-      if (isFlowActive && ltTag && ltTag.status === 'connected' && level < 5.0) { // 5% of 100%
+      if (isFlowActive && ltTag && isFreshOrIncoming(ltTag, 'INT-LT') && level < 5.0) { // 5% of 100%
         const ltDiscKey = 'INT-LTDiscrepancy';
         const ltDiscStart = alarmActiveSince.current.get(ltDiscKey);
         if (!ltDiscStart) {
@@ -1271,9 +1424,9 @@ export const useMqttTagSync = (
       const pt2Tag = tags.find(t => t.id === 'WTP-PT2');
       const ltTag = tags.find(t => t.id === 'WTP-LT-CW');
 
-      const isFlowActive = flowTag && flowTag.status === 'connected' && flowVal > 15.0;
+      const isFlowActive = isFreshOrIncoming(flowTag, 'WTP-Flow-IN') && flowVal > 15.0;
 
-      if (isFlowActive && pt1Tag && pt1Tag.status === 'connected' && pt2Tag && pt2Tag.status === 'connected' && pt1 < 0.2 && pt2 < 0.2) {
+      if (isFlowActive && pt1Tag && isFreshOrIncoming(pt1Tag, 'WTP-PT1') && pt2Tag && isFreshOrIncoming(pt2Tag, 'WTP-PT2') && pt1 < 0.2 && pt2 < 0.2) {
         const ptDiscKey = 'WTP-PTDiscrepancy';
         const ptDiscStart = alarmActiveSince.current.get(ptDiscKey);
         if (!ptDiscStart) {
@@ -1290,7 +1443,7 @@ export const useMqttTagSync = (
         alarmActiveSince.current.delete('WTP-PTDiscrepancy');
       }
 
-      if (isFlowActive && ltTag && ltTag.status === 'connected' && level < 5.0) { // 5% of 100% CWR
+      if (isFlowActive && ltTag && isFreshOrIncoming(ltTag, 'WTP-LT-CW') && level < 5.0) { // 5% of 100% CWR
         const ltDiscKey = 'WTP-LTDiscrepancy';
         const ltDiscStart = alarmActiveSince.current.get(ltDiscKey);
         if (!ltDiscStart) {
@@ -1308,7 +1461,7 @@ export const useMqttTagSync = (
       }
     }
 
-  }, [intakeTags, ohtTags, wtpTags, setIntakeTags, setOhtTags, setWtpTags, addAlarm]);
+  }, [setIntakeTags, setOhtTags, setWtpTags, addAlarm]);
 
   return { processMqttMessage, startBatchWriter };
 };

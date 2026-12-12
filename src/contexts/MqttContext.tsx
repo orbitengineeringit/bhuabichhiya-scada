@@ -58,7 +58,7 @@ export const parseMqttPayload = (payload: string): Record<string, string | numbe
       // Handle nested equipment_data (Bhua Bicchiya OHT RTU cellular packet format)
       let equipmentData = record.equipment_data;
       if (typeof equipmentData === 'string') {
-        try { equipmentData = JSON.parse(equipmentData); } catch {}
+        try { equipmentData = JSON.parse(equipmentData); } catch { /* ignore non-JSON equipment_data */ }
       }
       if (typeof equipmentData === 'object' && equipmentData !== null) {
         Object.entries(equipmentData as Record<string, unknown>).forEach(([k, v]) => {
@@ -122,7 +122,7 @@ export const parseMqttPayload = (payload: string): Record<string, string | numbe
     const matches = payload.match(jsonRegex);
     if (matches) {
       matches.forEach(match => {
-        try { results.push(JSON.parse(match)); } catch { }
+        try { results.push(JSON.parse(match)); } catch { /* ignore malformed JSON fragment */ }
       });
     }
   }
@@ -148,6 +148,23 @@ const getDefaultBrokerUrl = () => {
   return isSecure ? 'wss://broker.hivemq.com:8884/mqtt' : 'ws://broker.hivemq.com:8000/mqtt';
 };
 
+export const createTabSessionId = (): string => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().replace(/-/g, '').slice(0, 8);
+  }
+  return Math.random().toString(16).slice(2, 10);
+};
+
+/**
+ * Build a unique runtime MQTT clientId per browser tab/session while keeping the
+ * configured base ID intact in settings (prevents HiveMQ kick-off collisions).
+ */
+export const buildRuntimeClientId = (configuredClientId?: string, tabSessionId?: string): string => {
+  const baseId = (configuredClientId || '').trim() || 'bhua_bicchiya';
+  const suffix = (tabSessionId || '').trim() || createTabSessionId();
+  return `${baseId}-${suffix}`;
+};
+
 const defaultConfig: MqttConfig = {
   brokerUrl: getDefaultBrokerUrl(),
   autoConnect: true,
@@ -167,60 +184,15 @@ export const MqttProvider: React.FC<{ children: ReactNode; onMessage?: (message:
   const [lastError, setLastError] = useState<string | null>(null);
   const clientRef = useRef<MqttClient | null>(null);
   const messageCountRef = useRef(0);
-  const connectRef = useRef<() => Promise<void>>();
+  const configRef = useRef<MqttConfig>(defaultConfig);
+  const isConnectedRef = useRef(false);
+  const isConnectingRef = useRef(false);
+  const tabSessionIdRef = useRef<string>(createTabSessionId());
+  const subscribedTopicsRef = useRef<Set<string>>(new Set());
+  const hasShownConnectToastRef = useRef(false);
 
   useEffect(() => { onMessageRef.current = onMessage; }, [onMessage]);
-
-  useEffect(() => {
-    const loadConfig = async () => {
-      try {
-        const { data } = await supabase
-          .from('mqtt_config')
-          .select('*')
-          .order('last_connected_at', { ascending: false, nullsFirst: false })
-          .limit(1)
-          .maybeSingle();
-        if (data) {
-          let brokerUrl = data.broker_url;
-          const isSecure = typeof window !== 'undefined' && window.location.protocol === 'https:';
-          if (isSecure && brokerUrl.startsWith('ws://')) {
-            brokerUrl = brokerUrl.replace('ws://', 'wss://');
-            if (brokerUrl.includes('broker.hivemq.com:8000')) brokerUrl = brokerUrl.replace(':8000', ':8884');
-          }
-          setConfig({
-            id: data.id,
-            brokerUrl,
-            username: undefined,
-            password: undefined,
-            clientId: data.client_id || undefined,
-            autoConnect: data.auto_connect,
-            topics: {
-              OHT1: data.oht_topic,
-              OHT2: (data as any).oht_topic_2 || '',
-              OHT3: (data as any).oht_topic_3 || '',
-              INTAKE: data.intake_topic,
-              WTP: (data as any).wtp_topic || '',
-            },
-          });
-          setTopicsFromDb({
-            OHT1: data.oht_topic,
-            OHT2: (data as any).oht_topic_2 || '',
-            OHT3: (data as any).oht_topic_3 || '',
-            INTAKE: data.intake_topic,
-            WTP: (data as any).wtp_topic || '',
-          });
-          if (data.auto_connect) connectRef.current?.();
-        } else {
-          connectRef.current?.();
-        }
-      } catch (error) {
-        logError('MqttContext.loadConfig', error);
-        connectRef.current?.();
-      }
-    };
-    loadConfig();
-    return () => { if (clientRef.current) clientRef.current.end(true); };
-  }, []);
+  useEffect(() => { configRef.current = config; }, [config]);
 
   useEffect(() => {
     const interval = setInterval(() => {
@@ -260,10 +232,33 @@ export const MqttProvider: React.FC<{ children: ReactNode; onMessage?: (message:
     return { section: 'unknown' };
   }, []);
 
-  const connect = useCallback(async () => {
-    if (isConnecting || isConnected) return;
+  const getDesiredTopics = useCallback((cfg?: MqttConfig): string[] => {
+    const configured = Object.values(cfg?.topics ?? {}).filter(Boolean);
+    return Array.from(new Set([...ALL_MQTT_TOPICS, ...configured].filter(Boolean)));
+  }, []);
+
+  const subscribeMissingTopics = useCallback((client: MqttClient | null, topics: string[]) => {
+    if (!client || !client.connected) return;
+    const missing = topics.filter(topic => topic && !subscribedTopicsRef.current.has(topic));
+    if (missing.length === 0) return;
+
+    missing.forEach(topic => subscribedTopicsRef.current.add(topic));
+    client.subscribe(missing, (err) => {
+      if (err) {
+        missing.forEach(topic => subscribedTopicsRef.current.delete(topic));
+        logError('MqttContext.subscribe', err);
+      } else {
+        logInfo('MQTT', `Subscribed to ${missing.length} topic(s)`);
+      }
+    });
+  }, []);
+
+  const connectWithConfig = useCallback(async (activeConfig: MqttConfig) => {
+    if (isConnectingRef.current || isConnectedRef.current) return;
+    isConnectingRef.current = true;
     setIsConnecting(true);
     setLastError(null);
+    hasShownConnectToastRef.current = false;
 
     // Clean up any existing client before connecting to avoid duplicates/leaks
     if (clientRef.current) {
@@ -277,28 +272,36 @@ export const MqttProvider: React.FC<{ children: ReactNode; onMessage?: (message:
 
     try {
       const options: IClientOptions = {
-        clientId: config.clientId || `bhua_bicchiya_${Math.random().toString(16).substr(2, 8)}`,
+        clientId: buildRuntimeClientId(activeConfig.clientId, tabSessionIdRef.current),
         clean: true,
         connectTimeout: 10000,
         reconnectPeriod: 3000, // Native self-healing reconnect every 3s
         keepalive: 30, // Send ping every 30s to keep broker connection alive
       };
-      if (config.username) { options.username = config.username; options.password = config.password; }
+      if (activeConfig.username) {
+        options.username = activeConfig.username;
+        options.password = activeConfig.password;
+      }
 
-      const client = mqtt.connect(config.brokerUrl, options);
+      const client = mqtt.connect(activeConfig.brokerUrl, options);
       clientRef.current = client;
 
       client.on('connect', () => {
+        isConnectedRef.current = true;
+        isConnectingRef.current = false;
         setIsConnected(true);
         setIsConnecting(false);
-        toast.success('MQTT Connected');
-        const topics = ALL_MQTT_TOPICS;
-        client.subscribe(topics, (err) => {
-          if (err) { logError('MqttContext.subscribe', err); }
-          else logInfo('MQTT', `Subscribed to ${topics.length} topics`);
-        });
-        if (config.id) {
-          supabase.from('mqtt_config').update({ is_connected: true, last_connected_at: new Date().toISOString() }).eq('id', config.id).then(() => {});
+        subscribedTopicsRef.current.clear();
+
+        if (!hasShownConnectToastRef.current) {
+          hasShownConnectToastRef.current = true;
+          toast.success('MQTT Connected');
+        }
+
+        subscribeMissingTopics(client, getDesiredTopics(configRef.current));
+        const activeId = configRef.current.id;
+        if (activeId) {
+          supabase.from('mqtt_config').update({ is_connected: true, last_connected_at: new Date().toISOString() }).eq('id', activeId).then(() => {});
         }
       });
 
@@ -318,34 +321,120 @@ export const MqttProvider: React.FC<{ children: ReactNode; onMessage?: (message:
       client.on('error', (err) => {
         logError('MqttContext.connection', err);
         setLastError(err.message);
+        isConnectingRef.current = false;
         setIsConnecting(false);
       });
 
       client.on('close', () => {
+        isConnectedRef.current = false;
+        isConnectingRef.current = false;
         setIsConnected(false);
         setIsConnecting(false);
-        if (config.id) {
-          supabase.from('mqtt_config').update({ is_connected: false }).eq('id', config.id).then(() => {});
+        subscribedTopicsRef.current.clear();
+        const activeId = configRef.current.id;
+        if (activeId) {
+          supabase.from('mqtt_config').update({ is_connected: false }).eq('id', activeId).then(() => {});
         }
       });
 
       client.on('offline', () => {
+        isConnectedRef.current = false;
+        isConnectingRef.current = false;
         setIsConnected(false);
         setIsConnecting(false);
       });
     } catch (error) {
+      isConnectingRef.current = false;
       setIsConnecting(false);
       setLastError(error instanceof Error ? error.message : 'Connection failed');
     }
-  }, [config, isConnecting, isConnected, parsePayload, determineSectionFromTopic]);
+  }, [parsePayload, determineSectionFromTopic, getDesiredTopics, subscribeMissingTopics]);
 
-  useEffect(() => { connectRef.current = connect; }, [connect]);
+  const connect = useCallback(async () => {
+    await connectWithConfig(configRef.current);
+  }, [connectWithConfig]);
+
+  useEffect(() => {
+    let active = true;
+    const loadConfig = async () => {
+      try {
+        const { data } = await supabase
+          .from('mqtt_config')
+          .select('*')
+          .order('last_connected_at', { ascending: false, nullsFirst: false })
+          .limit(1)
+          .maybeSingle();
+        if (!active) return;
+
+        if (data) {
+          let brokerUrl = data.broker_url || getDefaultBrokerUrl();
+          const isSecure = typeof window !== 'undefined' && window.location.protocol === 'https:';
+          if (isSecure && brokerUrl.startsWith('ws://')) {
+            brokerUrl = brokerUrl.replace('ws://', 'wss://');
+            if (brokerUrl.includes('broker.hivemq.com:8000')) brokerUrl = brokerUrl.replace(':8000', ':8884');
+          }
+          const nextTopics: Record<string, string> = {
+            OHT1: data.oht_topic || '',
+            OHT2: data.oht_topic_2 || '',
+            OHT3: data.oht_topic_3 || '',
+            INTAKE: data.intake_topic || '',
+            WTP: data.wtp_topic || '',
+          };
+          const nextConfig: MqttConfig = {
+            id: data.id,
+            brokerUrl,
+            username: undefined,
+            password: undefined,
+            clientId: data.client_id || undefined,
+            autoConnect: data.auto_connect ?? true,
+            topics: nextTopics,
+          };
+
+          configRef.current = nextConfig;
+          setConfig(nextConfig);
+          setTopicsFromDb(nextTopics);
+
+          if (clientRef.current?.connected) {
+            subscribeMissingTopics(clientRef.current, getDesiredTopics(nextConfig));
+          } else if (nextConfig.autoConnect) {
+            connectWithConfig(nextConfig);
+          }
+        } else {
+          connectWithConfig(configRef.current);
+        }
+      } catch (error) {
+        logError('MqttContext.loadConfig', error);
+        if (active) connectWithConfig(configRef.current);
+      }
+    };
+    loadConfig();
+    return () => {
+      active = false;
+      if (clientRef.current) {
+        clientRef.current.end(true);
+        clientRef.current = null;
+      }
+      isConnectedRef.current = false;
+      isConnectingRef.current = false;
+    };
+  }, [connectWithConfig, getDesiredTopics, subscribeMissingTopics]);
+
+  // If config.topics updates while already connected, subscribe to any new topics immediately
+  useEffect(() => {
+    if (isConnected && clientRef.current?.connected) {
+      subscribeMissingTopics(clientRef.current, getDesiredTopics(config));
+    }
+  }, [config, isConnected, getDesiredTopics, subscribeMissingTopics]);
 
   const disconnect = useCallback(() => {
     if (clientRef.current) {
       clientRef.current.end(true);
       clientRef.current = null;
     }
+    isConnectedRef.current = false;
+    isConnectingRef.current = false;
+    subscribedTopicsRef.current.clear();
+    hasShownConnectToastRef.current = false;
     setIsConnected(false);
     setIsConnecting(false);
     toast.info('MQTT Disconnected');
@@ -353,11 +442,19 @@ export const MqttProvider: React.FC<{ children: ReactNode; onMessage?: (message:
   }, [config.id]);
 
   const updateConfig = useCallback(async (updates: Partial<MqttConfig>) => {
-    setConfig(prev => ({ ...prev, ...updates }));
+    setConfig(prev => {
+      const next = { ...prev, ...updates };
+      configRef.current = next;
+      if (updates.topics) {
+        setTopicsFromDb(next.topics);
+      }
+      return next;
+    });
   }, []);
 
   const saveConfig = useCallback(async () => {
     try {
+      setTopicsFromDb(config.topics);
       const dbConfig = {
         broker_url: config.brokerUrl,
         client_id: config.clientId || null,
@@ -372,7 +469,13 @@ export const MqttProvider: React.FC<{ children: ReactNode; onMessage?: (message:
         await supabase.from('mqtt_config').update(dbConfig).eq('id', config.id);
       } else {
         const { data } = await supabase.from('mqtt_config').insert(dbConfig).select('id').single();
-        if (data) setConfig(prev => ({ ...prev, id: data.id }));
+        if (data) {
+          setConfig(prev => {
+            const next = { ...prev, id: data.id };
+            configRef.current = next;
+            return next;
+          });
+        }
       }
       toast.success('Configuration saved');
     } catch (error) {

@@ -1,10 +1,11 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
 import { supabase } from '@/integrations/supabase/client';
-import { logError, logDebug } from '@/lib/errorLogger';
+import { logError } from '@/lib/errorLogger';
 import {
-  ALL_OHT_SENSORS, INTAKE_SENSORS, WTP_SENSORS, ALL_SENSORS,
-  BuaBicchiyaSensor, OHT1_SENSORS, OHT2_SENSORS, OHT3_SENSORS,
+  ALL_OHT_SENSORS, INTAKE_SENSORS, WTP_SENSORS,
+  BuaBicchiyaSensor,
 } from '@/config/buaBicchiyaSensors';
+import { DEFAULT_OFFLINE_AFTER_MS } from '@/hooks/useTagConnection';
 
 /** Get default setpoints based on instrument type and range */
 export const getDefaultSetpoints = (sensor: BuaBicchiyaSensor): { high: number | null; low: number | null } => {
@@ -45,7 +46,7 @@ export interface TagData {
   max: number;
   isActive: boolean;
   dbId?: string;
-  source?: 'mqtt' | 'simulated';
+  source?: 'mqtt' | 'historian' | 'simulated';
   mqttTopic?: string;
   highSetpoint?: number;
   lowSetpoint?: number;
@@ -60,6 +61,114 @@ export interface TagData {
   sensorType?: 'analog' | 'digital' | 'totalizer';
   notInstalled?: boolean;
 }
+
+export interface HistorianLogSnapshotRow {
+  section: string | null;
+  tag_id: string;
+  value: number | null;
+  timestamp: string;
+}
+
+export interface TagConfigRow {
+  id: string;
+  section: string | null;
+  tag_id: string;
+  high_setpoint: number | null;
+  low_setpoint: number | null;
+  alarm_enabled: boolean | null;
+}
+
+/**
+ * Pick the newest historian_logs row per (section, tag_id) within the freshness window.
+ * Preserves explicit null rows so a newer fault/null blocks backfilling older values.
+ */
+export const buildLatestHistorianMap = (
+  rows: HistorianLogSnapshotRow[],
+  nowMs: number = Date.now(),
+  maxAgeMs: number = DEFAULT_OFFLINE_AFTER_MS
+): Map<string, HistorianLogSnapshotRow> => {
+  const latestByKey = new Map<string, { row: HistorianLogSnapshotRow; tsMs: number }>();
+
+  for (const row of rows) {
+    if (!row.section || !row.tag_id) continue;
+    const tsMs = new Date(row.timestamp).getTime();
+    if (!Number.isFinite(tsMs)) continue;
+    if (nowMs - tsMs > maxAgeMs) continue;
+
+    const key = `${row.section}:${row.tag_id}`;
+    const existing = latestByKey.get(key);
+    if (!existing || tsMs > existing.tsMs) {
+      latestByKey.set(key, { row, tsMs });
+    }
+  }
+
+  const result = new Map<string, HistorianLogSnapshotRow>();
+  for (const [key, entry] of latestByKey.entries()) {
+    result.set(key, entry.row);
+  }
+  return result;
+};
+
+/**
+ * Merge DB tag_config metadata and fresh historian_logs telemetry into tags without
+ * overwriting any tag that already received live MQTT telemetry or a newer timestamp.
+ */
+export const mergeConfigAndHistorianIntoTags = (
+  prevTags: TagData[],
+  section: 'intake' | 'oht' | 'wtp',
+  tagConfigs: TagConfigRow[],
+  latestHistorianMap: Map<string, HistorianLogSnapshotRow>,
+  nowMs: number = Date.now(),
+  maxAgeMs: number = DEFAULT_OFFLINE_AFTER_MS
+): TagData[] => {
+  const configs = tagConfigs.filter(t => t.section === section);
+
+  return prevTags.map(tag => {
+    const config = configs.find(c => c.tag_id === tag.id);
+    const withConfig: TagData = {
+      ...tag,
+      dbId: config?.id,
+      highSetpoint: config?.high_setpoint != null ? Number(config.high_setpoint) : undefined,
+      lowSetpoint: config?.low_setpoint != null ? Number(config.low_setpoint) : undefined,
+      alarmEmails: [],
+      alarmEnabled: config?.alarm_enabled ?? false,
+    };
+
+    if (tag.notInstalled) {
+      return withConfig;
+    }
+
+    const row = latestHistorianMap.get(`${section}:${tag.id}`);
+    if (!row || row.value === null || row.value === undefined) {
+      return withConfig;
+    }
+
+    const numericValue = Number(row.value);
+    const rowMs = new Date(row.timestamp).getTime();
+    if (!Number.isFinite(numericValue) || !Number.isFinite(rowMs) || nowMs - rowMs > maxAgeMs) {
+      return withConfig;
+    }
+
+    // Critical merge guard: never overwrite live MQTT or a newer/equal timestamp
+    const existingLastMs = tag.lastDataTime ? new Date(tag.lastDataTime).getTime() : NaN;
+    if (tag.source === 'mqtt' && Number.isFinite(existingLastMs)) {
+      return withConfig;
+    }
+    if (Number.isFinite(existingLastMs) && existingLastMs >= rowMs) {
+      return withConfig;
+    }
+
+    const rowDate = new Date(rowMs);
+    return {
+      ...withConfig,
+      value: numericValue,
+      timestamp: rowDate,
+      lastDataTime: rowDate,
+      status: 'connected',
+      source: 'historian',
+    };
+  });
+};
 
 interface ScadaState {
   plantName: string;
@@ -115,11 +224,21 @@ export const ScadaProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   useEffect(() => {
     const loadConfig = async () => {
       try {
-        const [plantResult, tagResult] = await Promise.all([
+        const cutoffIso = new Date(Date.now() - DEFAULT_OFFLINE_AFTER_MS).toISOString();
+        const [plantResult, tagResult, historianResult] = await Promise.all([
           supabase.from('plant_config').select('id, plant_name').limit(1).maybeSingle(),
           supabase.from('tag_config').select('*'),
+          supabase
+            .from('historian_logs')
+            .select('section, tag_id, value, timestamp')
+            .gte('timestamp', cutoffIso)
+            .order('timestamp', { ascending: false })
+            .limit(500),
         ]);
         if (plantResult.data) setPlantNameState(plantResult.data.plant_name);
+        if (historianResult.error) {
+          logError('ScadaContext.loadHistorian', historianResult.error);
+        }
         const tagConfigsInitial = tagResult.data;
 
         const allSensors = [...INTAKE_SENSORS, ...ALL_OHT_SENSORS, ...WTP_SENSORS];
@@ -150,24 +269,22 @@ export const ScadaProvider: React.FC<{ children: ReactNode }> = ({ children }) =
           else if (created) tagConfigs = [...tagConfigs, ...created];
         }
 
-        const applyConfig = (tags: TagData[], section: string) => {
-          const configs = tagConfigs.filter(t => t.section === section);
-          return tags.map(tag => {
-            const config = configs.find(c => c.tag_id === tag.id);
-            return {
-              ...tag,
-              dbId: config?.id,
-              highSetpoint: config?.high_setpoint != null ? Number(config.high_setpoint) : undefined,
-              lowSetpoint: config?.low_setpoint != null ? Number(config.low_setpoint) : undefined,
-              alarmEmails: [],
-              alarmEnabled: config?.alarm_enabled ?? false,
-            };
-          });
-        };
+        const hydrationNowMs = Date.now();
+        const latestHistorianMap = buildLatestHistorianMap(
+          historianResult.data || [],
+          hydrationNowMs,
+          DEFAULT_OFFLINE_AFTER_MS
+        );
 
-        setIntakeTags(prev => applyConfig(prev, 'intake'));
-        setOhtTags(prev => applyConfig(prev, 'oht'));
-        setWtpTags(prev => applyConfig(prev, 'wtp'));
+        setIntakeTags(prev =>
+          mergeConfigAndHistorianIntoTags(prev, 'intake', tagConfigs, latestHistorianMap, hydrationNowMs)
+        );
+        setOhtTags(prev =>
+          mergeConfigAndHistorianIntoTags(prev, 'oht', tagConfigs, latestHistorianMap, hydrationNowMs)
+        );
+        setWtpTags(prev =>
+          mergeConfigAndHistorianIntoTags(prev, 'wtp', tagConfigs, latestHistorianMap, hydrationNowMs)
+        );
       } catch (error) {
         logError('ScadaContext.loadConfig', error);
       } finally {
