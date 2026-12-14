@@ -126,13 +126,13 @@ const OHT_CONFIGS: OhtConfig[] = [
     groupKey: 'oht-1',
   },
   {
-    title: 'OHT-2 - Block Colony', label: '#2', color: 'bg-accent', colorHsl: '38 92% 50%',
+    title: 'OHT-2 - Bapa School', label: '#2', color: 'bg-accent', colorHsl: '38 92% 50%',
     borderColor: 'border-accent/20', bgColor: 'bg-accent/[0.03]', iconBg: 'bg-accent/10',
     sensors: OHT2_SENSORS, startIndex: 5, capacity: '4 instruments • PT, LT, Flow In, Totalizer',
     groupKey: 'oht-2',
   },
   {
-    title: 'OHT-3 - Bapa School', label: '#3', color: 'bg-success', colorHsl: '142 71% 45%',
+    title: 'OHT-3 - Block Colony', label: '#3', color: 'bg-success', colorHsl: '142 71% 45%',
     borderColor: 'border-success/20', bgColor: 'bg-success/[0.03]', iconBg: 'bg-success/10',
     sensors: OHT3_SENSORS, startIndex: 10, capacity: '4 instruments • PT, LT, Flow In, Totalizer',
     groupKey: 'oht-3',

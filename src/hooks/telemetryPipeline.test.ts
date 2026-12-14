@@ -21,7 +21,15 @@ import {
   type TagConfigRow,
   type TagData,
 } from '@/contexts/ScadaContext';
-import { buildRuntimeClientId } from '@/contexts/MqttContext';
+import { buildRuntimeClientId, parseMqttPayload } from '@/contexts/MqttContext';
+import {
+  INTAKE_SENSORS,
+  PT_TO_PUMP_MAP,
+  VALID_INTAKE_KEYS,
+  normalizeIntakeMqttKey,
+  normalizeOhtMqttKey,
+  normalizeWtpMqttKey,
+} from '@/config/buaBicchiyaSensors';
 import {
   applyTagUpdates,
   evaluateWatchdogTags,
@@ -72,17 +80,17 @@ describe('useTagConnection station keys and defaults', () => {
     assert.equal(getTagStationKey(makeTag({ id: 'OHT3-PT', section: 'oht', subsection: undefined })), 'oht:OHT-3');
   });
 
-  it('uses 6m stale / 10m offline defaults before >=2 valid inter-packet intervals exist', () => {
-    assert.equal(DEFAULT_STALE_AFTER_MS, 360_000);
-    assert.equal(DEFAULT_OFFLINE_AFTER_MS, 600_000);
+  it('uses 10m stale / 15m offline defaults before >=2 valid inter-packet intervals exist', () => {
+    assert.equal(DEFAULT_STALE_AFTER_MS, 600_000);
+    assert.equal(DEFAULT_OFFLINE_AFTER_MS, 900_000);
 
     const t0 = 1_700_000_000_000;
     recordStationPacket('intake', t0);
     recordStationPacket('intake', t0 + 30_000); // only 1 interval so far
     const th = getStationThresholds('intake');
     assert.equal(th.observedIntervalMs, null);
-    assert.equal(th.staleAfterMs, 360_000);
-    assert.equal(th.offlineAfterMs, 600_000);
+    assert.equal(th.staleAfterMs, 600_000);
+    assert.equal(th.offlineAfterMs, 900_000);
   });
 
   it('ignores burst duplicates (< 5s) and outage recovery gaps (> 15m)', () => {
@@ -233,15 +241,16 @@ describe('ScadaContext historian hydration and live MQTT merge guard', () => {
     resetStationCadence();
   });
 
-  it('hydrates fresh < 10m historian rows (connected/inactive <= 6m, stale 6-10m) and keeps expired > 10m rows offline', () => {
-    const freshTs = new Date(nowMs - 4 * 60_000).toISOString();
-    const staleTs = new Date(nowMs - 7 * 60_000).toISOString();
-    const expiredTs = new Date(nowMs - 11 * 60_000).toISOString();
+  it('hydrates fresh < 15m historian rows (connected/inactive <= 10m including 564s gap, stale 10-15m) and keeps expired > 15m rows offline', () => {
+    const freshTs = new Date(nowMs - 564_000).toISOString(); // 9m 24s gap when scada-ingest misses one 42s cycle
+    const zeroTs = new Date(nowMs - 4 * 60_000).toISOString();
+    const staleTs = new Date(nowMs - 12 * 60_000).toISOString();
+    const expiredTs = new Date(nowMs - 16 * 60_000).toISOString();
 
     const rows: HistorianLogSnapshotRow[] = [
       { section: 'intake', tag_id: 'INT-PT1', value: 3.4, timestamp: freshTs },
       { section: 'intake', tag_id: 'INT-PT2', value: 2.9, timestamp: expiredTs },
-      { section: 'intake', tag_id: 'INT-LT', value: 0, timestamp: freshTs },
+      { section: 'intake', tag_id: 'INT-LT', value: 0, timestamp: zeroTs },
       { section: 'intake', tag_id: 'INT-Flow', value: 85.5, timestamp: staleTs },
     ];
     const latestMap = buildLatestHistorianMap(rows, nowMs, DEFAULT_OFFLINE_AFTER_MS);
@@ -265,7 +274,7 @@ describe('ScadaContext historian hydration and live MQTT merge guard', () => {
     assert.equal(merged[0].lastDataTime?.toISOString(), freshTs);
     assert.equal(getTagConnection(merged[0], nowMs), 'connected');
 
-    // Expired >10m row stays offline
+    // Expired >15m row stays offline
     assert.equal(merged[1].status, 'unknown');
     assert.equal(merged[1].lastDataTime, undefined);
     assert.equal(getTagConnection(merged[1], nowMs), 'no-data');
@@ -276,7 +285,7 @@ describe('ScadaContext historian hydration and live MQTT merge guard', () => {
     assert.equal(merged[2].source, 'historian');
     assert.equal(getTagConnection(merged[2], nowMs), 'inactive');
 
-    // 7m old row (<10m offline, >6m stale) hydrates and keeps value visible as 'stale'
+    // 12m old row (<15m offline, >10m stale) hydrates and keeps value visible as 'stale'
     assert.equal(merged[3].value, 85.5);
     assert.equal(merged[3].status, 'connected');
     assert.equal(getTagConnection(merged[3], nowMs), 'stale');
@@ -410,5 +419,130 @@ describe('MqttContext clientId collision prevention & useMqttTagSync helpers', (
     assert.equal(evalRes.nextTags[1].status, 'connected');
     assert.equal(evalRes.nextTags[2].status, 'disconnected');
     assert.deepEqual(evalRes.disconnectAlarms.map(t => t.id), ['INT-PT1']);
+  });
+});
+
+describe('Intake MQTT key normalization and Dec 14 r_data payload flow', () => {
+  beforeEach(() => {
+    resetStationCadence();
+  });
+
+  it('normalizes Level1 and Rate_Rate while preserving legacy Intake, WTP, and OHT aliases', () => {
+    assert.equal(normalizeIntakeMqttKey('Level1'), 'LEVEL');
+    assert.equal(normalizeIntakeMqttKey('level1'), 'LEVEL');
+    assert.equal(normalizeIntakeMqttKey('Level'), 'LEVEL');
+    assert.equal(normalizeIntakeMqttKey('Rate_Rate'), 'FLOW');
+    assert.equal(normalizeIntakeMqttKey('rate_rate'), 'FLOW');
+    assert.equal(normalizeIntakeMqttKey('Rate_Rate1'), 'FLOW');
+    assert.equal(normalizeIntakeMqttKey('FLOW_IN'), 'FLOW');
+    assert.equal(normalizeIntakeMqttKey('PT_COM'), 'PT_03');
+    assert.equal(normalizeIntakeMqttKey('Totalizer'), 'TOTALIZER');
+    assert.equal(normalizeIntakeMqttKey('FLOW_TOTALIZER'), 'TOTALIZER');
+
+    assert.ok(VALID_INTAKE_KEYS.includes('Level1'));
+    assert.ok(VALID_INTAKE_KEYS.includes('Level'));
+    assert.ok(VALID_INTAKE_KEYS.includes('Rate_Rate'));
+    assert.ok(VALID_INTAKE_KEYS.includes('Rate_Rate1'));
+    assert.ok(VALID_INTAKE_KEYS.includes('Totalizer'));
+
+    assert.equal(normalizeOhtMqttKey('LT_level1'), 'LEVEL');
+    assert.equal(normalizeOhtMqttKey('flow rate1'), 'FLOW');
+    assert.equal(normalizeOhtMqttKey('Totalizer1'), 'TOTALIZER');
+    assert.equal(normalizeWtpMqttKey('LT_level_per1'), 'CWR_LEVEL');
+    assert.equal(normalizeWtpMqttKey('flow_rate1'), 'FLOW');
+    assert.equal(normalizeWtpMqttKey('pump1_pt1'), 'PT_01');
+    assert.equal(normalizeWtpMqttKey('pump2_pt'), 'PT_02');
+    assert.equal(normalizeWtpMqttKey('pt_common'), 'PT_03');
+    assert.equal(normalizeWtpMqttKey('chlorine'), 'CL');
+  });
+
+  it('parses and maps the Dec 14 Intake params.r_data payload into canonical Intake tags and derived pumps', () => {
+    const rawPayload = JSON.stringify({
+      params: {
+        dir: 'up',
+        id: '00601926072200003818',
+        r_data: [
+          { name: 'Level1', value: '87', err: '0' },
+          { name: 'PT_01', value: '3', err: '0' },
+          { name: 'PT_02', value: '0', err: '0' },
+          { name: 'PT_03', value: '4', err: '0' },
+          { name: 'Rate_Rate', value: '70.1203', err: '0' },
+          { name: 'Totalizer', value: '3444', err: '0' },
+        ],
+      },
+    });
+
+    const parsedChunks = parseMqttPayload(rawPayload);
+    const combinedPayload: Record<string, string | number | null> = {};
+    parsedChunks.forEach(chunk => Object.assign(combinedPayload, chunk));
+
+    const updates = new Map<string, number>();
+    for (const [rawKey, rawVal] of Object.entries(combinedPayload)) {
+      const mqttKey = normalizeIntakeMqttKey(rawKey);
+      if (!VALID_INTAKE_KEYS.includes(rawKey) && !VALID_INTAKE_KEYS.includes(mqttKey)) continue;
+      const sensor = INTAKE_SENSORS.find(s => s.mqttKey === mqttKey || s.mqttKey === rawKey);
+      if (!sensor || rawVal === null || rawVal === undefined) continue;
+      const numeric = typeof rawVal === 'string' ? parseFloat(rawVal) : rawVal;
+      if (!Number.isFinite(numeric)) continue;
+      const rounded = sensor.instrumentType === 'flow' ? Math.round(numeric * 10) / 10 : numeric;
+      updates.set(sensor.id, rounded);
+      const pumpId = PT_TO_PUMP_MAP[sensor.id];
+      if (pumpId && sensor.instrumentType === 'pt') {
+        updates.set(pumpId, rounded > 1.5 ? 1 : 0);
+      }
+    }
+
+    const baseTags: TagData[] = INTAKE_SENSORS.map(s => makeTag({
+      id: s.id,
+      label: s.label,
+      unit: s.unit,
+      min: s.min,
+      max: s.max,
+      mqttKey: s.mqttKey,
+      section: 'intake',
+      instrumentType: s.instrumentType,
+      sensorType: s.type,
+      notInstalled: s.notInstalled,
+      value: 0,
+      status: 'unknown',
+      source: undefined,
+      lastDataTime: undefined,
+    }));
+
+    const packetTime = new Date(1_700_000_000_000);
+    const updatedTags = applyTagUpdates(baseTags, updates, packetTime, 'Orbit/BICHIYA/INTAKE/0000000001');
+    const byId = new Map(updatedTags.map(t => [t.id, t]));
+
+    assert.equal(byId.get('INT-LT')?.value, 87);
+    assert.equal(byId.get('INT-PT1')?.value, 3);
+    assert.equal(byId.get('INT-PT2')?.value, 0);
+    assert.equal(byId.get('INT-CombinedPT')?.value, 4);
+    assert.equal(byId.get('INT-Flow')?.value, 70.1);
+    assert.equal(byId.get('INT-Totalizer')?.value, 3444);
+    assert.equal(byId.get('INT-Pump1')?.value, 1);
+    assert.equal(byId.get('INT-Pump2')?.value, 0);
+
+    assert.equal(getTagConnection(byId.get('INT-LT'), packetTime.getTime() + 1000), 'connected');
+    assert.equal(getTagConnection(byId.get('INT-PT2'), packetTime.getTime() + 1000), 'inactive');
+  });
+
+  it('treats err != "0" entries in Dec 14 Intake r_data as null without overwriting healthy readings', () => {
+    const rawPayload = JSON.stringify({
+      params: {
+        dir: 'up',
+        id: '00601926072200003818',
+        r_data: [
+          { name: 'Level1', value: '87', err: '1' },
+          { name: 'Rate_Rate', value: '70.1203', err: '0' },
+        ],
+      },
+    });
+
+    const parsedChunks = parseMqttPayload(rawPayload);
+    const combinedPayload: Record<string, string | number | null> = {};
+    parsedChunks.forEach(chunk => Object.assign(combinedPayload, chunk));
+
+    assert.equal(combinedPayload.Level1, null);
+    assert.equal(combinedPayload.Rate_Rate, '70.1203');
   });
 });

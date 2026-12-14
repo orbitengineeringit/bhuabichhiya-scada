@@ -196,7 +196,7 @@ export const VALID_INTAKE_KEYS = [
   'PT_01', 'PT_02', 'PT_03', 'PT_COM',
   'LEVEL', 'FLOW', 'FLOW_IN', 'TOTALIZER', 'TOTALIZER1', 'FLOW_TOTALIZER', 'KW',
   // New Intake RTU keys (r_data names)
-  'Level', 'Rate_Rate1', 'Totalizer',
+  'Level', 'Level1', 'Rate_Rate', 'Rate_Rate1', 'Totalizer',
 ];
 export const VALID_WTP_KEYS = [
   'CWR_LEVEL', 'BW_LEVEL',
@@ -284,10 +284,12 @@ export const normalizeOhtMqttKey = (key: string): string => {
 
 export const INTAKE_MQTT_KEY_MAP: Record<string, string> = {
   LEVEL: 'LEVEL',
+  LEVEL1: 'LEVEL',
   PT_01: 'PT_01',
   PT_02: 'PT_02',
   PT_03: 'PT_03',
   PT_COM: 'PT_03',
+  RATE_RATE: 'FLOW',
   RATE_RATE1: 'FLOW',
   FLOW: 'FLOW',
   FLOW_IN: 'FLOW',
