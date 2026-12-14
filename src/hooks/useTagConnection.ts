@@ -12,8 +12,8 @@ import type { TagData } from '@/contexts/ScadaContext';
  */
 export type ConnectionState = 'connected' | 'no-data' | 'inactive' | 'stale';
 
-export const DEFAULT_STALE_AFTER_MS = 6 * 60_000;
-export const DEFAULT_OFFLINE_AFTER_MS = 10 * 60_000;
+export const DEFAULT_STALE_AFTER_MS = 10 * 60_000;
+export const DEFAULT_OFFLINE_AFTER_MS = 15 * 60_000;
 
 export const STALE_AFTER_MS = DEFAULT_STALE_AFTER_MS;
 export const OFFLINE_AFTER_MS = DEFAULT_OFFLINE_AFTER_MS;
