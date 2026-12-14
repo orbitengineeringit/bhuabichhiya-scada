@@ -151,7 +151,7 @@ Deno.test("offline startup without history stays quiet until the warning thresho
     warned.events.filter((event) => event.kind === "offline-warning").length,
     1,
   );
-  assert.match(warned.text ?? "", /\[Bhua Bicchiya \| OHT-3.*Bapa School.*\]/);
+  assert.match(warned.text ?? "", /\[Bhua Bicchiya \| OHT-3.*Block Colony.*\]/);
   assert.match(warned.text ?? "", /isolated station issue/i);
   assert.match(warned.text ?? "", /unavailable/i);
 });

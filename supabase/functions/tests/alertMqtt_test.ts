@@ -797,10 +797,12 @@ Deno.test("recordObservation treats OHT3-Flow-IN 51.2235 and OHT3-PT 10 as valid
 
 const intakeAliases = new Map([
   ["LEVEL", "INT-LT"],
+  ["LEVEL1", "INT-LT"],
   ["PT_01", "INT-PT1"],
   ["PT_02", "INT-PT2"],
   ["PT_03", "INT-CombinedPT"],
   ["PT_COM", "INT-CombinedPT"],
+  ["RATE_RATE", "INT-Flow"],
   ["RATE_RATE1", "INT-Flow"],
   ["FLOW", "INT-Flow"],
   ["FLOW_IN", "INT-Flow"],
@@ -1066,4 +1068,166 @@ Deno.test("recordObservation treats Intake Level 75%, PT_02 10, Rate_Rate1 68.19
     belowFloor.faults["INT-LT"]?.reason,
     "below valid minimum (0)",
   );
+});
+
+const DEC14_INTAKE_PAYLOAD =
+  '{"params":{"dir":"up","id":"00601926072200003818","r_data":[{"name":"Level1","value":"87","err":"0"},{"name":"PT_01","value":"3","err":"0"},{"name":"PT_02","value":"0","err":"0"},{"name":"PT_03","value":"4","err":"0"},{"name":"Rate_Rate","value":"70.1203","err":"0"},{"name":"Totalizer","value":"3444","err":"0"}]}}';
+
+Deno.test("parses Dec 14 Orbit/BICHIYA/INTAKE/0000000001 Level1/Rate_Rate payload, derives Intake pumps, and validates recordObservation", async () => {
+  const intakeStation = alertConfig.stations.find((s) => s.id === "intake");
+  assert.ok(intakeStation);
+
+  const tokens = new Map<string, string>();
+  const readings = parseMqttReadings(
+    DEC14_INTAKE_PAYLOAD,
+    intakeAliases,
+    (key) => key.trim().toUpperCase(),
+    undefined,
+    tokens,
+  );
+  assert.deepEqual(
+    { ...readings },
+    {
+      "INT-LT": 87,
+      "INT-PT1": 3,
+      "INT-PT2": 0,
+      "INT-CombinedPT": 4,
+      "INT-Flow": 70.1203,
+      "INT-Totalizer": 3444,
+    },
+  );
+  assert.equal(tokens.get("INT-LT"), '"87"');
+  assert.equal(tokens.get("INT-PT1"), '"3"');
+  assert.equal(tokens.get("INT-PT2"), '"0"');
+  assert.equal(tokens.get("INT-CombinedPT"), '"4"');
+  assert.equal(tokens.get("INT-Flow"), '"70.1203"');
+  assert.equal(tokens.get("INT-Totalizer"), '"3444"');
+
+  const pump1 = intakeStation.pumps["INT-Pump1"];
+  const pump2 = intakeStation.pumps["INT-Pump2"];
+  assert.equal(pump1.type, "pt_driven");
+  assert.equal(pump2.type, "pt_driven");
+  if (pump1.type === "pt_driven" && pump2.type === "pt_driven") {
+    const pt1 = readings[pump1.pressureTag];
+    const pt2 = readings[pump2.pressureTag];
+    assert.equal(typeof pt1 === "number" && pt1 > pump1.runningAbove ? 1 : 0, 1);
+    assert.equal(typeof pt2 === "number" && pt2 > pump2.runningAbove ? 1 : 0, 0);
+  }
+
+  const activeTags = Object.entries(intakeStation.tags)
+    .filter(([, tag]) => tag.mode !== "intentionally_off")
+    .map(([id]) => id);
+  const payloadFingerprint = await fingerprintProcessValues(activeTags, tokens);
+  assert.match(payloadFingerprint ?? "", /^[0-9a-f]{64}$/);
+
+  const evidence = recordObservation(
+    intakeStation,
+    alertConfig.settings,
+    emptyStationEvidence(),
+    {
+      stationId: "intake",
+      receivedAt: MINUTE,
+      retained: false,
+      readings,
+      payloadFingerprint,
+    },
+  );
+  assert.deepEqual(evidence.faults, {});
+  assert.deepEqual(evidence.readings, {
+    "INT-LT": 87,
+    "INT-PT1": 3,
+    "INT-PT2": 0,
+    "INT-CombinedPT": 4,
+    "INT-Flow": 70.1203,
+    "INT-Totalizer": 3444,
+  });
+  assert.equal(evidence.lastLiveAt, MINUTE);
+});
+
+Deno.test("handles err: '1' faults and duplicate alias collisions on Dec 14 Intake Level1/Rate_Rate payload", async () => {
+  const intakeStation = alertConfig.stations.find((s) => s.id === "intake");
+  assert.ok(intakeStation);
+  const activeTags = Object.entries(intakeStation.tags)
+    .filter(([, tag]) => tag.mode !== "intentionally_off")
+    .map(([id]) => id);
+
+  const faultPayload = JSON.stringify({
+    params: {
+      dir: "up",
+      id: "00601926072200003818",
+      r_data: [
+        { name: "Level1", value: "87", err: "1" },
+        { name: "PT_01", value: "3", err: "0" },
+        { name: "PT_02", value: "0", err: "0" },
+        { name: "PT_03", value: "4", err: "0" },
+        { name: "Rate_Rate", value: "70.1203", err: "1" },
+        { name: "Totalizer", value: "3444", err: "0" },
+      ],
+    },
+  });
+  const tokens = new Map<string, string>();
+  const readings = parseMqttReadings(
+    faultPayload,
+    intakeAliases,
+    (key) => key.trim().toUpperCase(),
+    undefined,
+    tokens,
+  );
+  assert.deepEqual(
+    { ...readings },
+    {
+      "INT-LT": null,
+      "INT-PT1": 3,
+      "INT-PT2": 0,
+      "INT-CombinedPT": 4,
+      "INT-Flow": null,
+      "INT-Totalizer": 3444,
+    },
+  );
+  assert.equal(tokens.has("INT-LT"), false);
+  assert.equal(tokens.has("INT-Flow"), false);
+  assert.equal(tokens.get("INT-PT1"), '"3"');
+  assert.equal(tokens.get("INT-PT2"), '"0"');
+  assert.equal(tokens.get("INT-CombinedPT"), '"4"');
+  assert.equal(tokens.get("INT-Totalizer"), '"3444"');
+  assert.equal(await fingerprintProcessValues(activeTags, tokens), undefined);
+
+  const evidence = recordObservation(
+    intakeStation,
+    alertConfig.settings,
+    emptyStationEvidence(),
+    {
+      stationId: "intake",
+      receivedAt: MINUTE,
+      retained: false,
+      readings,
+    },
+  );
+  assert.equal(evidence.faults["INT-LT"]?.reason, "invalid reading");
+  assert.equal(evidence.faults["INT-Flow"]?.reason, "invalid reading");
+  assert.equal(evidence.faults["INT-PT1"], undefined);
+  assert.equal(evidence.faults["INT-PT2"], undefined);
+
+  const collisionPayload = JSON.stringify({
+    params: {
+      r_data: [
+        { name: "Level1", value: "87", err: "0" },
+        { name: "Level", value: "75", err: "0" },
+        { name: "Rate_Rate", value: "70.1203", err: "0" },
+        { name: "Rate_Rate1", value: "68.1977", err: "0" },
+        { name: "Totalizer", value: "3444", err: "0" },
+      ],
+    },
+  });
+  const collisionTokens = new Map<string, string>();
+  const collisionReadings = parseMqttReadings(
+    collisionPayload,
+    intakeAliases,
+    (key) => key.trim().toUpperCase(),
+    undefined,
+    collisionTokens,
+  );
+  assert.deepEqual({ ...collisionReadings }, { "INT-Totalizer": 3444 });
+  assert.equal(collisionTokens.has("INT-LT"), false);
+  assert.equal(collisionTokens.has("INT-Flow"), false);
 });

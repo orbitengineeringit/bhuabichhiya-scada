@@ -121,10 +121,12 @@ const OHT_ALIASES: ReadonlyArray<[string, string]> = [
 
 const INTAKE_ALIASES: ReadonlyArray<[string, string]> = [
   ["LEVEL", "INT-LT"],
+  ["LEVEL1", "INT-LT"],
   ["PT_01", "INT-PT1"],
   ["PT_02", "INT-PT2"],
   ["PT_03", "INT-CombinedPT"],
   ["PT_COM", "INT-CombinedPT"],
+  ["RATE_RATE", "INT-Flow"],
   ["RATE_RATE1", "INT-Flow"],
   ["FLOW", "INT-Flow"],
   ["FLOW_IN", "INT-Flow"],
