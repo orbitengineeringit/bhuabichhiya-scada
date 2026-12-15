@@ -29,6 +29,82 @@ interface TagUpdate {
 const ABNORMAL_DELTA_PCT = 0.12;        // 12% of sensor range
 const FLUSH_INTERVAL_MS = 30 * 1000;    // batch-write queue to DB every 30s
 
+export interface LastSavedRecord {
+  value: number | null;
+  at: number;
+  inAlarm: boolean;
+}
+
+export interface LogTransitionDecision {
+  shouldQueue: boolean;
+  reason?: 'alarm' | 'state_change';
+  value: number | null;
+  nextSaved?: LastSavedRecord;
+}
+
+/**
+ * Deduplicate corrupt/fault (`null`) DB log writes so `err != "0"` / NaN / overflow
+ * telemetry only queues one fault row on transition instead of spamming `historian_logs`
+ * on every MQTT packet.
+ */
+export const evaluateCorruptLogTransition = (
+  prev: LastSavedRecord | undefined,
+  nowMs: number,
+  notInstalled?: boolean
+): LogTransitionDecision => {
+  if (notInstalled) {
+    return { shouldQueue: false, value: null };
+  }
+  if (!prev || prev.value !== null || !prev.inAlarm) {
+    return {
+      shouldQueue: true,
+      reason: 'alarm',
+      value: null,
+      nextSaved: { value: null, at: nowMs, inAlarm: true },
+    };
+  }
+  return { shouldQueue: false, value: null };
+};
+
+/**
+ * Evaluate whether a valid numeric telemetry reading should be queued to `historian_logs`
+ * (digital/totalizer state changes or alarm-threshold transitions) and keep `lastSaved`
+ * synchronized when recovering from a fault (`value: null`) or alarm state.
+ */
+export const evaluateValidLogTransition = (
+  prev: LastSavedRecord | undefined,
+  sensorType: 'analog' | 'digital' | 'totalizer',
+  displayValue: number,
+  abnormalNow: boolean,
+  nowMs: number
+): LogTransitionDecision => {
+  let reason: 'alarm' | 'state_change' | undefined;
+  if (sensorType !== 'analog' && prev && displayValue !== prev.value) {
+    reason = 'state_change';
+  } else if (abnormalNow && (!prev || !prev.inAlarm || prev.value === null)) {
+    reason = 'alarm';
+  }
+
+  if (reason) {
+    return {
+      shouldQueue: true,
+      reason,
+      value: displayValue,
+      nextSaved: { value: displayValue, at: nowMs, inAlarm: abnormalNow },
+    };
+  }
+
+  if (!prev || prev.value === null || prev.inAlarm !== abnormalNow) {
+    return {
+      shouldQueue: false,
+      value: displayValue,
+      nextSaved: { value: displayValue, at: nowMs, inAlarm: abnormalNow },
+    };
+  }
+
+  return { shouldQueue: false, value: displayValue };
+};
+
 const isCorruptNumericValue = (sensor: BuaBicchiyaSensor, value: number): boolean => {
   const isNegativeOverflow = value < sensor.min - Math.max(1.0, sensor.max * 0.1);
   const isPositiveOverflow =
@@ -515,11 +591,22 @@ export const useMqttTagSync = (
       const isCorrupt = isNaNOrInfinite || isCorruptNumericValue(sensor, parsedValue);
 
       if (isCorrupt) {
-        pendingLogs.current.push({
-          tagId: sensorId, value: null,
-          section: section as 'oht' | 'intake' | 'wtp',
-          topic, reason: 'alarm',
-        });
+        const key = `${section}-${sensorId}`;
+        const decision = evaluateCorruptLogTransition(
+          lastSaved.current.get(key),
+          nowTime,
+          sensor.notInstalled
+        );
+        if (decision.shouldQueue && decision.reason) {
+          pendingLogs.current.push({
+            tagId: sensorId, value: null,
+            section: section as 'oht' | 'intake' | 'wtp',
+            topic, reason: decision.reason,
+          });
+        }
+        if (decision.nextSaved) {
+          lastSaved.current.set(key, decision.nextSaved);
+        }
 
         const faultKey = `${sensorId}-SignalFault`;
         const faultStart = alarmActiveSince.current.get(faultKey);
@@ -829,25 +916,24 @@ export const useMqttTagSync = (
       // to prevent redundant analog bursts from filling the 500 MB database budget.
       const key = `${section}-${sensorId}`;
       const nowSave = Date.now();
-      const prev = lastSaved.current.get(key);
       const abnormalNow = isAbnormalReading(sensor, displayValue);
+      const decision = evaluateValidLogTransition(
+        lastSaved.current.get(key),
+        sensor.type,
+        displayValue,
+        abnormalNow,
+        nowSave
+      );
 
-      let reason: TagUpdate['reason'] | null = null;
-      if (sensor.type !== 'analog' && prev && displayValue !== prev.value) {
-        reason = 'state_change';
-      } else if (abnormalNow && (!prev || !prev.inAlarm)) {
-        reason = 'alarm';
-      }
-
-      if (reason) {
+      if (decision.shouldQueue && decision.reason) {
         pendingLogs.current.push({
           tagId: sensorId, value: displayValue,
           section: section as 'oht' | 'intake' | 'wtp',
-          topic, reason,
+          topic, reason: decision.reason,
         });
-        lastSaved.current.set(key, { value: displayValue, at: nowSave, inAlarm: abnormalNow });
-      } else if (!prev) {
-        lastSaved.current.set(key, { value: displayValue, at: nowSave, inAlarm: abnormalNow });
+      }
+      if (decision.nextSaved) {
+        lastSaved.current.set(key, decision.nextSaved);
       }
     }
 
@@ -1149,10 +1235,10 @@ export const useMqttTagSync = (
 
     // -- Ultra-MIV Rule 7: Water Quality Potability Safety Alert --
     if (section === 'wtp') {
-      const flowIn = latestValues.get('WTP-Flow-IN') || 0;
-      const ph = latestValues.get('WTP-PH') || 7.0;
-      const chlorine = latestValues.get('WTP-CL') || 0.5;
-      const turbidity = latestValues.get('WTP-TA') || 1.0;
+      const flowIn = latestValues.get('WTP-Flow-IN') ?? 0;
+      const ph = latestValues.get('WTP-PH') ?? 7.0;
+      const chlorine = latestValues.get('WTP-CL') ?? 0.5;
+      const turbidity = latestValues.get('WTP-TA') ?? 1.0;
       
       const flowTag = tags.find(t => t.id === 'WTP-Flow-IN');
       const phTag = tags.find(t => t.id === 'WTP-PH');

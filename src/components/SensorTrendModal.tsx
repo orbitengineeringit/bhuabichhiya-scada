@@ -15,6 +15,7 @@ import { format, subHours, subDays, startOfDay, endOfDay } from 'date-fns';
 import { CalendarIcon, Loader2, TrendingUp, History, RefreshCw, Activity, BarChart3, ArrowUpDown } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { logError } from '@/lib/errorLogger';
+import { filterValidTrendRows } from '@/lib/trendUtils';
 import { useIsMobile } from '@/hooks/use-mobile';
 import {
   LineChart,
@@ -161,9 +162,9 @@ const SensorTrendModal: React.FC<SensorTrendModalProps> = ({
         .limit(500);
       if (error) { logError('SensorTrend.fetchRealtime', error); return; }
       if (data) {
-        const formattedData: TrendDataPoint[] = data.map((item) => ({
+        const formattedData: TrendDataPoint[] = filterValidTrendRows(data).map((item) => ({
           timestamp: item.timestamp,
-          value: Number(item.value),
+          value: item.value,
           time: format(new Date(item.timestamp), 'HH:mm:ss'),
         }));
         setRealtimeData(formattedData.slice(-MAX_REALTIME_POINTS));
@@ -191,7 +192,11 @@ const SensorTrendModal: React.FC<SensorTrendModalProps> = ({
           .order('timestamp', { ascending: true })
           .range(page * PAGE_SIZE, (page + 1) * PAGE_SIZE - 1);
         if (error) { logError('SensorTrend.fetchHistorical', error); break; }
-        if (data && data.length > 0) { allData = [...allData, ...data]; page++; hasMore = data.length === PAGE_SIZE; }
+        if (data && data.length > 0) {
+          allData = [...allData, ...filterValidTrendRows(data)];
+          page++;
+          hasMore = data.length === PAGE_SIZE;
+        }
         else { hasMore = false; }
       }
       // Fallback to hourly aggregates when raw logs have been pruned by 7-day retention
@@ -212,7 +217,9 @@ const SensorTrendModal: React.FC<SensorTrendModalProps> = ({
           if (data && data.length > 0) {
             allData = [
               ...allData,
-              ...data.map((row) => ({ timestamp: row.bucket_start, value: Number(row.avg_value ?? 0) })),
+              ...filterValidTrendRows(
+                data.map((row) => ({ timestamp: row.bucket_start, value: row.avg_value }))
+              ),
             ];
             page++;
             hasMore = data.length === PAGE_SIZE;
@@ -265,15 +272,34 @@ const SensorTrendModal: React.FC<SensorTrendModalProps> = ({
     ];
   }, [processedData, highSetpoint, lowSetpoint]);
 
+  interface TrendDotProps {
+    cx?: number;
+    cy?: number;
+    payload?: TrendDataPoint;
+  }
+
+  interface TooltipPayloadItem {
+    name?: string;
+    value?: number | string;
+    color?: string;
+    payload?: TrendDataPoint;
+  }
+
+  interface CustomTooltipProps {
+    active?: boolean;
+    payload?: TooltipPayloadItem[];
+    label?: string;
+  }
+
   // Color-coded dot renderer
-  const renderColorDot = (props: any) => {
+  const renderColorDot = (props: TrendDotProps) => {
     const { cx, cy, payload } = props;
     if (!cx || !cy) return null;
     const color = payload?.zoneColor || 'hsl(var(--primary))';
     return <circle cx={cx} cy={cy} r={3.5} fill={color} stroke="hsl(var(--background))" strokeWidth={1.5} />;
   };
 
-  const CustomTooltip = ({ active, payload, label: tooltipLabel }: any) => {
+  const CustomTooltip = ({ active, payload, label: tooltipLabel }: CustomTooltipProps) => {
     if (!active || !payload || !payload.length) return null;
     const dataPoint = payload[0]?.payload;
     const zoneName = dataPoint?.zone ? ZONE_LABELS[dataPoint.zone as keyof typeof ZONE_LABELS] : '';
@@ -288,7 +314,7 @@ const SensorTrendModal: React.FC<SensorTrendModalProps> = ({
             <span className="text-[10px] font-semibold" style={{ color: zoneColor }}>{zoneName}</span>
           </div>
         )}
-        {payload.map((entry: any, index: number) => (
+        {payload.map((entry, index: number) => (
           <div key={index} className="flex items-center gap-1.5 text-xs py-0.5">
             <div className="w-2 h-2 rounded-full ring-1 ring-background shrink-0" style={{ backgroundColor: entry.color || zoneColor }} />
             <span className="text-muted-foreground text-[10px] truncate">{entry.name}:</span>
@@ -421,7 +447,7 @@ const SensorTrendModal: React.FC<SensorTrendModalProps> = ({
           </ResponsiveContainer>
         );
 
-      case 'roc':
+      case 'roc': {
         // Rate of Change: bar chart showing positive (green) and negative (red) changes
         const rocValues = processedData.map(d => d.roc || 0);
         const maxRoc = Math.max(...rocValues.map(Math.abs), 0.1);
@@ -465,7 +491,7 @@ const SensorTrendModal: React.FC<SensorTrendModalProps> = ({
                 name="Δ Change"
                 strokeWidth={2.5}
                 dot={false}
-                activeDot={(props: any) => {
+                activeDot={(props: TrendDotProps) => {
                   const { cx, cy, payload } = props;
                   if (!cx || !cy) return null;
                   const color = (payload?.roc || 0) >= 0 ? 'hsl(142, 71%, 45%)' : 'hsl(0, 85%, 55%)';
@@ -479,6 +505,7 @@ const SensorTrendModal: React.FC<SensorTrendModalProps> = ({
             </ComposedChart>
           </ResponsiveContainer>
         );
+      }
 
       default:
         return null;
@@ -487,10 +514,8 @@ const SensorTrendModal: React.FC<SensorTrendModalProps> = ({
 
   // Zone legend
   const ZoneLegend = () => {
-    const activeZones = useMemo(() => {
-      const zones = new Set(processedData.map(d => d.zone).filter(Boolean));
-      return Array.from(zones) as (keyof typeof ZONE_COLORS)[];
-    }, [processedData]);
+    const zones = new Set(processedData.map(d => d.zone).filter(Boolean));
+    const activeZones = Array.from(zones) as (keyof typeof ZONE_COLORS)[];
 
     if (activeZones.length === 0) return null;
     

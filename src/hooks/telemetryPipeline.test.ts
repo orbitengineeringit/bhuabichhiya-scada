@@ -23,19 +23,26 @@ import {
 } from '@/contexts/ScadaContext';
 import { buildRuntimeClientId, parseMqttPayload } from '@/contexts/MqttContext';
 import {
+  ALL_OHT_SENSORS,
   INTAKE_SENSORS,
   PT_TO_PUMP_MAP,
   VALID_INTAKE_KEYS,
+  VALID_OHT_KEYS,
+  VALID_WTP_KEYS,
+  WTP_SENSORS,
   normalizeIntakeMqttKey,
   normalizeOhtMqttKey,
   normalizeWtpMqttKey,
 } from '@/config/buaBicchiyaSensors';
 import {
   applyTagUpdates,
+  evaluateCorruptLogTransition,
+  evaluateValidLogTransition,
   evaluateWatchdogTags,
   isGatewayOfflineFromMap,
   isTagFreshlyConnected,
 } from '@/hooks/useMqttTagSync';
+import { filterValidTrendRows } from '@/lib/trendUtils';
 
 const makeTag = (overrides: Partial<TagData> = {}): TagData => ({
   id: 'INT-PT1',
@@ -544,5 +551,202 @@ describe('Intake MQTT key normalization and Dec 14 r_data payload flow', () => {
 
     assert.equal(combinedPayload.Level1, null);
     assert.equal(combinedPayload.Rate_Rate, '70.1203');
+  });
+});
+
+describe('WTP / OHT RTU mapping, fault log deduplication, and trend null filtering', () => {
+  beforeEach(() => {
+    resetStationCadence();
+  });
+
+  it('parses and maps live Dec 15 WTP params.r_data packet including err:"2", ph=7, chlorine=0, turbidity=0, and decimal readings', () => {
+    const rawPayload = JSON.stringify({
+      params: {
+        dir: 'up',
+        id: '00601926072200006541',
+        r_data: [
+          { name: 'LT_level_per1', err: '2' },
+          { name: 'flow_rate1', value: '68.193', err: '0' },
+          { name: 'totalizer1', value: '196608', err: '0' },
+          { name: 'pump1_pt1', value: '0', err: '0' },
+          { name: 'pump2_pt', value: '0', err: '0' },
+          { name: 'pt_common', value: '2', err: '0' },
+          { name: 'ph', value: '7.16', err: '0' },
+          { name: 'chlorine', value: '0', err: '0' },
+          { name: 'turbidity', value: '0', err: '0' },
+          { name: 'cwr_lvl_mtr', value: '4', err: '0' },
+        ],
+      },
+    });
+
+    const parsedChunks = parseMqttPayload(rawPayload);
+    const combinedPayload: Record<string, string | number | null> = {};
+    parsedChunks.forEach(chunk => Object.assign(combinedPayload, chunk));
+
+    assert.equal(combinedPayload.LT_level_per1, null);
+    assert.equal(combinedPayload.ph, '7.16');
+    assert.equal(combinedPayload.chlorine, '0');
+    assert.equal(combinedPayload.turbidity, '0');
+
+    const updates = new Map<string, number>();
+    for (const [rawKey, rawVal] of Object.entries(combinedPayload)) {
+      const mqttKey = normalizeWtpMqttKey(rawKey);
+      if (!VALID_WTP_KEYS.includes(rawKey) && !VALID_WTP_KEYS.includes(mqttKey)) continue;
+      const sensor = WTP_SENSORS.find(s => s.mqttKey === mqttKey || s.mqttKey === rawKey);
+      if (!sensor || rawVal === null || rawVal === undefined) continue;
+      const numeric = typeof rawVal === 'string' ? parseFloat(rawVal) : rawVal;
+      if (!Number.isFinite(numeric)) continue;
+      const rounded =
+        sensor.instrumentType === 'flow' || sensor.instrumentType === 'turbidity'
+          ? Math.round(numeric * 10) / 10
+          : sensor.instrumentType === 'totalizer'
+            ? numeric
+            : Math.round(numeric * 100) / 100;
+      updates.set(sensor.id, rounded);
+    }
+
+    const baseTags: TagData[] = WTP_SENSORS.map(s => makeTag({
+      id: s.id,
+      label: s.label,
+      unit: s.unit,
+      min: s.min,
+      max: s.max,
+      mqttKey: s.mqttKey,
+      section: 'wtp',
+      subsection: s.subsection,
+      instrumentType: s.instrumentType,
+      sensorType: s.type,
+      notInstalled: s.notInstalled,
+      value: 0,
+      status: 'unknown',
+      source: undefined,
+      lastDataTime: undefined,
+    }));
+
+    const packetTime = new Date(1_700_000_000_000);
+    const updatedTags = applyTagUpdates(baseTags, updates, packetTime, 'Orbit/BICHIYA/WTP/0000000001');
+    const byId = new Map(updatedTags.map(t => [t.id, t]));
+
+    // LT_level_per1 has err:"2" -> remains un-updated / no-data; cwr_lvl_mtr is intentionally ignored
+    assert.equal(byId.get('WTP-LT-CW')?.status, 'unknown');
+    assert.equal(getTagConnection(byId.get('WTP-LT-CW'), packetTime.getTime() + 1000), 'no-data');
+
+    assert.equal(byId.get('WTP-Flow-IN')?.value, 68.2);
+    assert.equal(byId.get('WTP-Totalizer')?.value, 196608);
+    assert.equal(byId.get('WTP-PT1')?.value, 0);
+    assert.equal(byId.get('WTP-PT2')?.value, 0);
+    assert.equal(byId.get('WTP-CombinedPT1')?.value, 2);
+    assert.equal(byId.get('WTP-PH')?.value, 7.16);
+    assert.equal(byId.get('WTP-CL')?.value, 0);
+    assert.equal(byId.get('WTP-TA')?.value, 0);
+
+    assert.equal(getTagConnection(byId.get('WTP-PH'), packetTime.getTime() + 1000), 'connected');
+    assert.equal(getTagConnection(byId.get('WTP-CL'), packetTime.getTime() + 1000), 'inactive');
+    assert.equal(getTagConnection(byId.get('WTP-TA'), packetTime.getTime() + 1000), 'inactive');
+  });
+
+  it('maps OHT-1, OHT-2, and OHT-3 RTU formats cleanly without cross-key collisions', () => {
+    const cases = [
+      { sub: 'OHT-1', prefix: 'OHT1', keys: { LT_level1: '100', Pressure: '0', totalizer1: '42316', 'flow rate1': '0' } },
+      { sub: 'OHT-2', prefix: 'OHT2', keys: { LT_Level: '72', Pressure: '0', Flow_rate: '0', Totalizer1: '48665' } },
+      { sub: 'OHT-3', prefix: 'OHT3', keys: { LT_Level: '64', Pressure: '1.2', Flow_Rate: '18.4', Totalizer1: '51200' } },
+    ];
+
+    for (const c of cases) {
+      const sensors = ALL_OHT_SENSORS.filter(s => s.subsection === c.sub);
+      const mapped = new Map<string, number>();
+      for (const [rawKey, rawVal] of Object.entries(c.keys)) {
+        const mqttKey = normalizeOhtMqttKey(rawKey);
+        assert.ok(VALID_OHT_KEYS.includes(rawKey) || VALID_OHT_KEYS.includes(mqttKey));
+        const sensor = sensors.find(s => s.mqttKey === mqttKey);
+        assert.ok(sensor, `Missing sensor for ${c.sub} ${rawKey}`);
+        mapped.set(sensor.id, parseFloat(rawVal));
+      }
+      assert.equal(mapped.size, 4);
+      assert.ok(mapped.has(`${c.prefix}-LT`));
+      assert.ok(mapped.has(`${c.prefix}-PT`));
+      assert.ok(mapped.has(`${c.prefix}-Flow-IN`));
+      assert.ok(mapped.has(`${c.prefix}-Totalizer`));
+    }
+  });
+
+  it('deduplicates repeated err:"2" null faults and resets lastSaved on recovery', () => {
+    const t0 = 1_700_000_000_000;
+
+    // First corrupt/err:"2" packet queues one null fault row
+    const firstFault = evaluateCorruptLogTransition(undefined, t0);
+    assert.equal(firstFault.shouldQueue, true);
+    assert.equal(firstFault.reason, 'alarm');
+    assert.equal(firstFault.value, null);
+    assert.deepEqual(firstFault.nextSaved, { value: null, at: t0, inAlarm: true });
+
+    // Second & third repeated err:"2" packets 15s later do NOT spam pendingLogs
+    const repeatFault = evaluateCorruptLogTransition(firstFault.nextSaved, t0 + 15_000);
+    assert.equal(repeatFault.shouldQueue, false);
+    assert.equal(repeatFault.nextSaved, undefined);
+
+    // Sensor recovers to a normal analog reading -> resets lastSaved without queuing spam
+    const recoverNormal = evaluateValidLogTransition(firstFault.nextSaved, 'analog', 55, false, t0 + 30_000);
+    assert.equal(recoverNormal.shouldQueue, false);
+    assert.deepEqual(recoverNormal.nextSaved, { value: 55, at: t0 + 30_000, inAlarm: false });
+
+    // A subsequent fault transition queues again cleanly
+    const secondFault = evaluateCorruptLogTransition(recoverNormal.nextSaved, t0 + 45_000);
+    assert.equal(secondFault.shouldQueue, true);
+    assert.equal(secondFault.reason, 'alarm');
+
+    // Recovering directly from fault to abnormal reading (e.g., chlorine = 0) logs the abnormal value
+    const recoverAbnormal = evaluateValidLogTransition(secondFault.nextSaved, 'analog', 0, true, t0 + 60_000);
+    assert.equal(recoverAbnormal.shouldQueue, true);
+    assert.equal(recoverAbnormal.reason, 'alarm');
+    assert.equal(recoverAbnormal.value, 0);
+
+    // Uninstalled sensors never queue null faults
+    const notInstalledFault = evaluateCorruptLogTransition(undefined, t0, true);
+    assert.equal(notInstalledFault.shouldQueue, false);
+  });
+
+  it('filters null fault rows out of numeric trends without dropping genuine zero readings', () => {
+    const filtered = filterValidTrendRows([
+      { timestamp: '2026-12-15T09:00:00Z', value: 7.08 },
+      { timestamp: '2026-12-15T09:05:00Z', value: null },
+      { timestamp: '2026-12-15T09:10:00Z', value: 0 },
+      { timestamp: '2026-12-15T09:15:00Z', value: undefined },
+      { timestamp: '2026-12-15T09:20:00Z', value: '' },
+      { timestamp: '2026-12-15T09:25:00Z', value: '7.16' },
+    ]);
+
+    assert.deepEqual(filtered, [
+      { timestamp: '2026-12-15T09:00:00Z', value: 7.08 },
+      { timestamp: '2026-12-15T09:10:00Z', value: 0 },
+      { timestamp: '2026-12-15T09:25:00Z', value: 7.16 },
+    ]);
+  });
+
+  it('hydrates WTP pH=7, chlorine=0, turbidity=0 cleanly while keeping null LT offline', () => {
+    const nowMs = 1_700_000_600_000;
+    const ts = new Date(nowMs - 120_000).toISOString();
+    const rows: HistorianLogSnapshotRow[] = [
+      { section: 'wtp', tag_id: 'WTP-PH', value: 7, timestamp: ts },
+      { section: 'wtp', tag_id: 'WTP-CL', value: 0, timestamp: ts },
+      { section: 'wtp', tag_id: 'WTP-TA', value: 0, timestamp: ts },
+      { section: 'wtp', tag_id: 'WTP-LT-CW', value: null, timestamp: ts },
+    ];
+    const latestMap = buildLatestHistorianMap(rows, nowMs, DEFAULT_OFFLINE_AFTER_MS);
+    const prevTags: TagData[] = [
+      makeTag({ id: 'WTP-PH', section: 'wtp', subsection: 'outlet', value: 0, status: 'unknown', source: undefined, lastDataTime: undefined }),
+      makeTag({ id: 'WTP-CL', section: 'wtp', subsection: 'outlet', value: 0, status: 'unknown', source: undefined, lastDataTime: undefined }),
+      makeTag({ id: 'WTP-TA', section: 'wtp', subsection: 'outlet', value: 0, status: 'unknown', source: undefined, lastDataTime: undefined }),
+      makeTag({ id: 'WTP-LT-CW', section: 'wtp', value: 0, status: 'unknown', source: undefined, lastDataTime: undefined }),
+    ];
+
+    const merged = mergeConfigAndHistorianIntoTags(prevTags, 'wtp', [], latestMap, nowMs);
+    assert.equal(merged[0].value, 7);
+    assert.equal(getTagConnection(merged[0], nowMs), 'connected');
+    assert.equal(merged[1].value, 0);
+    assert.equal(getTagConnection(merged[1], nowMs), 'inactive');
+    assert.equal(merged[2].value, 0);
+    assert.equal(getTagConnection(merged[2], nowMs), 'inactive');
+    assert.equal(getTagConnection(merged[3], nowMs), 'no-data');
   });
 });
