@@ -429,15 +429,18 @@ describe('MqttContext clientId collision prevention & useMqttTagSync helpers', (
   });
 });
 
-describe('Intake MQTT key normalization and Dec 14 r_data payload flow', () => {
+describe('Intake MQTT key normalization and live r_data payload flow', () => {
   beforeEach(() => {
     resetStationCadence();
   });
 
-  it('normalizes Level1 and Rate_Rate while preserving legacy Intake, WTP, and OHT aliases', () => {
-    assert.equal(normalizeIntakeMqttKey('Level1'), 'LEVEL');
-    assert.equal(normalizeIntakeMqttKey('level1'), 'LEVEL');
+  it('normalizes Level2 and Rate_Rate while ignoring faulty Level1 and unmapped Level3 and preserving legacy Intake, WTP, and OHT aliases', () => {
+    assert.equal(normalizeIntakeMqttKey('Level2'), 'LEVEL');
+    assert.equal(normalizeIntakeMqttKey('level2'), 'LEVEL');
     assert.equal(normalizeIntakeMqttKey('Level'), 'LEVEL');
+    assert.equal(normalizeIntakeMqttKey('Level1'), 'Level1');
+    assert.equal(normalizeIntakeMqttKey('level1'), 'level1');
+    assert.equal(normalizeIntakeMqttKey('Level3'), 'Level3');
     assert.equal(normalizeIntakeMqttKey('Rate_Rate'), 'FLOW');
     assert.equal(normalizeIntakeMqttKey('rate_rate'), 'FLOW');
     assert.equal(normalizeIntakeMqttKey('Rate_Rate1'), 'FLOW');
@@ -446,8 +449,10 @@ describe('Intake MQTT key normalization and Dec 14 r_data payload flow', () => {
     assert.equal(normalizeIntakeMqttKey('Totalizer'), 'TOTALIZER');
     assert.equal(normalizeIntakeMqttKey('FLOW_TOTALIZER'), 'TOTALIZER');
 
-    assert.ok(VALID_INTAKE_KEYS.includes('Level1'));
+    assert.ok(VALID_INTAKE_KEYS.includes('Level2'));
     assert.ok(VALID_INTAKE_KEYS.includes('Level'));
+    assert.ok(!VALID_INTAKE_KEYS.includes('Level1'));
+    assert.ok(!VALID_INTAKE_KEYS.includes('Level3'));
     assert.ok(VALID_INTAKE_KEYS.includes('Rate_Rate'));
     assert.ok(VALID_INTAKE_KEYS.includes('Rate_Rate1'));
     assert.ok(VALID_INTAKE_KEYS.includes('Totalizer'));
@@ -463,18 +468,20 @@ describe('Intake MQTT key normalization and Dec 14 r_data payload flow', () => {
     assert.equal(normalizeWtpMqttKey('chlorine'), 'CL');
   });
 
-  it('parses and maps the Dec 14 Intake params.r_data payload into canonical Intake tags and derived pumps', () => {
+  it('parses and maps the live Intake params.r_data payload using Level2 (ignoring err:"2" Level1 and unmapped Level3) into canonical Intake tags and derived pumps', () => {
     const rawPayload = JSON.stringify({
       params: {
         dir: 'up',
         id: '00601926072200003818',
         r_data: [
-          { name: 'Level1', value: '87', err: '0' },
+          { name: 'Level1', err: '2' },
           { name: 'PT_01', value: '3', err: '0' },
           { name: 'PT_02', value: '0', err: '0' },
           { name: 'PT_03', value: '4', err: '0' },
-          { name: 'Rate_Rate', value: '70.1203', err: '0' },
-          { name: 'Totalizer', value: '3444', err: '0' },
+          { name: 'Rate_Rate', value: '68.8763', err: '0' },
+          { name: 'Totalizer', value: '9967', err: '0' },
+          { name: 'Level2', value: '87', err: '0' },
+          { name: 'Level3', value: '5701632', err: '0' },
         ],
       },
     });
@@ -484,13 +491,21 @@ describe('Intake MQTT key normalization and Dec 14 r_data payload flow', () => {
     parsedChunks.forEach(chunk => Object.assign(combinedPayload, chunk));
 
     const updates = new Map<string, number>();
+    const corruptTags: string[] = [];
     for (const [rawKey, rawVal] of Object.entries(combinedPayload)) {
       const mqttKey = normalizeIntakeMqttKey(rawKey);
       if (!VALID_INTAKE_KEYS.includes(rawKey) && !VALID_INTAKE_KEYS.includes(mqttKey)) continue;
       const sensor = INTAKE_SENSORS.find(s => s.mqttKey === mqttKey || s.mqttKey === rawKey);
-      if (!sensor || rawVal === null || rawVal === undefined) continue;
+      if (!sensor) continue;
+      if (rawVal === null || rawVal === undefined) {
+        corruptTags.push(sensor.id);
+        continue;
+      }
       const numeric = typeof rawVal === 'string' ? parseFloat(rawVal) : rawVal;
-      if (!Number.isFinite(numeric)) continue;
+      if (!Number.isFinite(numeric)) {
+        corruptTags.push(sensor.id);
+        continue;
+      }
       const rounded = sensor.instrumentType === 'flow' ? Math.round(numeric * 10) / 10 : numeric;
       updates.set(sensor.id, rounded);
       const pumpId = PT_TO_PUMP_MAP[sensor.id];
@@ -498,6 +513,8 @@ describe('Intake MQTT key normalization and Dec 14 r_data payload flow', () => {
         updates.set(pumpId, rounded > 1.5 ? 1 : 0);
       }
     }
+
+    assert.deepEqual(corruptTags, []);
 
     const baseTags: TagData[] = INTAKE_SENSORS.map(s => makeTag({
       id: s.id,
@@ -524,8 +541,8 @@ describe('Intake MQTT key normalization and Dec 14 r_data payload flow', () => {
     assert.equal(byId.get('INT-PT1')?.value, 3);
     assert.equal(byId.get('INT-PT2')?.value, 0);
     assert.equal(byId.get('INT-CombinedPT')?.value, 4);
-    assert.equal(byId.get('INT-Flow')?.value, 70.1);
-    assert.equal(byId.get('INT-Totalizer')?.value, 3444);
+    assert.equal(byId.get('INT-Flow')?.value, 68.9);
+    assert.equal(byId.get('INT-Totalizer')?.value, 9967);
     assert.equal(byId.get('INT-Pump1')?.value, 1);
     assert.equal(byId.get('INT-Pump2')?.value, 0);
 
@@ -533,14 +550,15 @@ describe('Intake MQTT key normalization and Dec 14 r_data payload flow', () => {
     assert.equal(getTagConnection(byId.get('INT-PT2'), packetTime.getTime() + 1000), 'inactive');
   });
 
-  it('treats err != "0" entries in Dec 14 Intake r_data as null without overwriting healthy readings', () => {
+  it('treats err != "0" entries on Level2 in Intake r_data as null without overwriting healthy readings', () => {
     const rawPayload = JSON.stringify({
       params: {
         dir: 'up',
         id: '00601926072200003818',
         r_data: [
-          { name: 'Level1', value: '87', err: '1' },
-          { name: 'Rate_Rate', value: '70.1203', err: '0' },
+          { name: 'Level1', err: '2' },
+          { name: 'Level2', value: '87', err: '1' },
+          { name: 'Rate_Rate', value: '68.8763', err: '0' },
         ],
       },
     });
@@ -550,7 +568,8 @@ describe('Intake MQTT key normalization and Dec 14 r_data payload flow', () => {
     parsedChunks.forEach(chunk => Object.assign(combinedPayload, chunk));
 
     assert.equal(combinedPayload.Level1, null);
-    assert.equal(combinedPayload.Rate_Rate, '70.1203');
+    assert.equal(combinedPayload.Level2, null);
+    assert.equal(combinedPayload.Rate_Rate, '68.8763');
   });
 });
 

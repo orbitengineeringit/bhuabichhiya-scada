@@ -797,7 +797,7 @@ Deno.test("recordObservation treats OHT3-Flow-IN 51.2235 and OHT3-PT 10 as valid
 
 const intakeAliases = new Map([
   ["LEVEL", "INT-LT"],
-  ["LEVEL1", "INT-LT"],
+  ["LEVEL2", "INT-LT"],
   ["PT_01", "INT-PT1"],
   ["PT_02", "INT-PT2"],
   ["PT_03", "INT-CombinedPT"],
@@ -1070,16 +1070,16 @@ Deno.test("recordObservation treats Intake Level 75%, PT_02 10, Rate_Rate1 68.19
   );
 });
 
-const DEC14_INTAKE_PAYLOAD =
-  '{"params":{"dir":"up","id":"00601926072200003818","r_data":[{"name":"Level1","value":"87","err":"0"},{"name":"PT_01","value":"3","err":"0"},{"name":"PT_02","value":"0","err":"0"},{"name":"PT_03","value":"4","err":"0"},{"name":"Rate_Rate","value":"70.1203","err":"0"},{"name":"Totalizer","value":"3444","err":"0"}]}}';
+const LIVE_INTAKE_LEVEL2_PAYLOAD =
+  '{"params":{"dir":"up","id":"00601926072200003818","r_data":[{"name":"Level1","err":"2"},{"name":"PT_01","value":"3","err":"0"},{"name":"PT_02","value":"0","err":"0"},{"name":"PT_03","value":"4","err":"0"},{"name":"Rate_Rate","value":"68.8763","err":"0"},{"name":"Totalizer","value":"9967","err":"0"},{"name":"Level2","value":"87","err":"0"},{"name":"Level3","value":"5701632","err":"0"}]}}';
 
-Deno.test("parses Dec 14 Orbit/BICHIYA/INTAKE/0000000001 Level1/Rate_Rate payload, derives Intake pumps, and validates recordObservation", async () => {
+Deno.test("parses live Orbit/BICHIYA/INTAKE/0000000001 Level2/Rate_Rate payload, ignores Level1 err:2 and Level3, derives Intake pumps, and validates recordObservation", async () => {
   const intakeStation = alertConfig.stations.find((s) => s.id === "intake");
   assert.ok(intakeStation);
 
   const tokens = new Map<string, string>();
   const readings = parseMqttReadings(
-    DEC14_INTAKE_PAYLOAD,
+    LIVE_INTAKE_LEVEL2_PAYLOAD,
     intakeAliases,
     (key) => key.trim().toUpperCase(),
     undefined,
@@ -1092,16 +1092,16 @@ Deno.test("parses Dec 14 Orbit/BICHIYA/INTAKE/0000000001 Level1/Rate_Rate payloa
       "INT-PT1": 3,
       "INT-PT2": 0,
       "INT-CombinedPT": 4,
-      "INT-Flow": 70.1203,
-      "INT-Totalizer": 3444,
+      "INT-Flow": 68.8763,
+      "INT-Totalizer": 9967,
     },
   );
   assert.equal(tokens.get("INT-LT"), '"87"');
   assert.equal(tokens.get("INT-PT1"), '"3"');
   assert.equal(tokens.get("INT-PT2"), '"0"');
   assert.equal(tokens.get("INT-CombinedPT"), '"4"');
-  assert.equal(tokens.get("INT-Flow"), '"70.1203"');
-  assert.equal(tokens.get("INT-Totalizer"), '"3444"');
+  assert.equal(tokens.get("INT-Flow"), '"68.8763"');
+  assert.equal(tokens.get("INT-Totalizer"), '"9967"');
 
   const pump1 = intakeStation.pumps["INT-Pump1"];
   const pump2 = intakeStation.pumps["INT-Pump2"];
@@ -1138,13 +1138,13 @@ Deno.test("parses Dec 14 Orbit/BICHIYA/INTAKE/0000000001 Level1/Rate_Rate payloa
     "INT-PT1": 3,
     "INT-PT2": 0,
     "INT-CombinedPT": 4,
-    "INT-Flow": 70.1203,
-    "INT-Totalizer": 3444,
+    "INT-Flow": 68.8763,
+    "INT-Totalizer": 9967,
   });
   assert.equal(evidence.lastLiveAt, MINUTE);
 });
 
-Deno.test("handles err: '1' faults and duplicate alias collisions on Dec 14 Intake Level1/Rate_Rate payload", async () => {
+Deno.test("handles err: '1' faults on Level2/Rate_Rate, ignores stale Level1/Level3, and guards duplicate alias collisions", async () => {
   const intakeStation = alertConfig.stations.find((s) => s.id === "intake");
   assert.ok(intakeStation);
   const activeTags = Object.entries(intakeStation.tags)
@@ -1156,12 +1156,14 @@ Deno.test("handles err: '1' faults and duplicate alias collisions on Dec 14 Inta
       dir: "up",
       id: "00601926072200003818",
       r_data: [
-        { name: "Level1", value: "87", err: "1" },
+        { name: "Level1", value: "99", err: "0" },
+        { name: "Level2", value: "87", err: "1" },
+        { name: "Level3", value: "5701632", err: "0" },
         { name: "PT_01", value: "3", err: "0" },
         { name: "PT_02", value: "0", err: "0" },
         { name: "PT_03", value: "4", err: "0" },
-        { name: "Rate_Rate", value: "70.1203", err: "1" },
-        { name: "Totalizer", value: "3444", err: "0" },
+        { name: "Rate_Rate", value: "68.8763", err: "1" },
+        { name: "Totalizer", value: "9967", err: "0" },
       ],
     },
   });
@@ -1181,7 +1183,7 @@ Deno.test("handles err: '1' faults and duplicate alias collisions on Dec 14 Inta
       "INT-PT2": 0,
       "INT-CombinedPT": 4,
       "INT-Flow": null,
-      "INT-Totalizer": 3444,
+      "INT-Totalizer": 9967,
     },
   );
   assert.equal(tokens.has("INT-LT"), false);
@@ -1189,7 +1191,7 @@ Deno.test("handles err: '1' faults and duplicate alias collisions on Dec 14 Inta
   assert.equal(tokens.get("INT-PT1"), '"3"');
   assert.equal(tokens.get("INT-PT2"), '"0"');
   assert.equal(tokens.get("INT-CombinedPT"), '"4"');
-  assert.equal(tokens.get("INT-Totalizer"), '"3444"');
+  assert.equal(tokens.get("INT-Totalizer"), '"9967"');
   assert.equal(await fingerprintProcessValues(activeTags, tokens), undefined);
 
   const evidence = recordObservation(
@@ -1211,11 +1213,11 @@ Deno.test("handles err: '1' faults and duplicate alias collisions on Dec 14 Inta
   const collisionPayload = JSON.stringify({
     params: {
       r_data: [
-        { name: "Level1", value: "87", err: "0" },
+        { name: "Level2", value: "87", err: "0" },
         { name: "Level", value: "75", err: "0" },
-        { name: "Rate_Rate", value: "70.1203", err: "0" },
-        { name: "Rate_Rate1", value: "68.1977", err: "0" },
-        { name: "Totalizer", value: "3444", err: "0" },
+        { name: "Rate_Rate", value: "68.8763", err: "0" },
+        { name: "Rate_Rate1", value: "70.1203", err: "0" },
+        { name: "Totalizer", value: "9967", err: "0" },
       ],
     },
   });
@@ -1227,7 +1229,7 @@ Deno.test("handles err: '1' faults and duplicate alias collisions on Dec 14 Inta
     undefined,
     collisionTokens,
   );
-  assert.deepEqual({ ...collisionReadings }, { "INT-Totalizer": 3444 });
+  assert.deepEqual({ ...collisionReadings }, { "INT-Totalizer": 9967 });
   assert.equal(collisionTokens.has("INT-LT"), false);
   assert.equal(collisionTokens.has("INT-Flow"), false);
 });

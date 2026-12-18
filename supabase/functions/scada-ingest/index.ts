@@ -121,7 +121,7 @@ const OHT_ALIASES: ReadonlyArray<[string, string]> = [
 
 const INTAKE_ALIASES: ReadonlyArray<[string, string]> = [
   ["LEVEL", "INT-LT"],
-  ["LEVEL1", "INT-LT"],
+  ["LEVEL2", "INT-LT"],
   ["PT_01", "INT-PT1"],
   ["PT_02", "INT-PT2"],
   ["PT_03", "INT-CombinedPT"],
