@@ -180,9 +180,12 @@ export type Database = {
       data_exports: {
         Row: {
           cleanup_done: boolean | null
+          compressed_bytes: number | null
+          compression: string
           created_at: string
           downloaded: boolean | null
           email_sent: boolean | null
+          export_type: string
           file_path: string | null
           id: string
           period_end: string
@@ -192,9 +195,12 @@ export type Database = {
         }
         Insert: {
           cleanup_done?: boolean | null
+          compressed_bytes?: number | null
+          compression?: string
           created_at?: string
           downloaded?: boolean | null
           email_sent?: boolean | null
+          export_type?: string
           file_path?: string | null
           id?: string
           period_end: string
@@ -204,9 +210,12 @@ export type Database = {
         }
         Update: {
           cleanup_done?: boolean | null
+          compressed_bytes?: number | null
+          compression?: string
           created_at?: string
           downloaded?: boolean | null
           email_sent?: boolean | null
+          export_type?: string
           file_path?: string | null
           id?: string
           period_end?: string

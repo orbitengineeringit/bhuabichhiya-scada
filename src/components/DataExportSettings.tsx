@@ -8,6 +8,7 @@ import { Download, CheckCircle, Clock, Shield } from 'lucide-react';
 import { toast } from 'sonner';
 import { format } from 'date-fns';
 import { logError } from '@/lib/errorLogger';
+import { fetchAndDecompressArchiveText } from '@/lib/coldArchive';
 
 interface DataExport {
   id: string;
@@ -15,6 +16,9 @@ interface DataExport {
   period_end: string;
   file_path: string;
   record_count: number;
+  export_type?: string;
+  compression?: string;
+  compressed_bytes?: number | null;
   email_sent: boolean;
   downloaded: boolean;
   cleanup_done: boolean;
@@ -33,7 +37,7 @@ const DataExportSettings: React.FC = () => {
         .from('data_exports')
         .select('*')
         .order('created_at', { ascending: false })
-        .limit(20);
+        .limit(60);
 
       if (error) throw error;
       if (data) {
@@ -52,20 +56,36 @@ const DataExportSettings: React.FC = () => {
 
   const downloadExport = async (exp: DataExport) => {
     try {
+      const action = exp.export_type === 'raw_monthly' ? 'get_archive_url' : 'get_download_url';
       const { data, error } = await supabase.functions.invoke('export-historian-data', {
-        body: { action: 'get_download_url', filePath: exp.file_path },
+        body: { action, filePath: exp.file_path },
       });
 
       if (error) throw error;
       if (data?.downloadUrl) {
-        window.open(data.downloadUrl, '_blank');
+        if (exp.compression === 'gzip' || exp.file_path.endsWith('.gz')) {
+          const csvText = await fetchAndDecompressArchiveText(data.downloadUrl, exp.compression);
+          const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+          const blobUrl = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = blobUrl;
+          const baseName = exp.file_path.split('/').pop() || 'scada_archive.csv';
+          link.download = baseName.replace(/\.gz$/i, '');
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          URL.revokeObjectURL(blobUrl);
+        } else {
+          window.open(data.downloadUrl, '_blank');
+        }
 
-        // Mark as downloaded
-        await supabase.functions.invoke('export-historian-data', {
-          body: { action: 'mark_downloaded', exportId: exp.id },
-        });
+        if (exp.export_type !== 'raw_monthly') {
+          await supabase.functions.invoke('export-historian-data', {
+            body: { action: 'mark_downloaded', exportId: exp.id },
+          });
+        }
 
-        toast.success('Download started — export marked as confirmed');
+        toast.success('Download started — CSV ready');
         loadData();
       } else {
         toast.error('Download link not available');
@@ -77,10 +97,13 @@ const DataExportSettings: React.FC = () => {
   };
 
   const getStatusBadge = (exp: DataExport) => {
+    if (exp.export_type === 'raw_monthly' || exp.status === 'archived') {
+      return <Badge className="bg-primary/20 text-primary border-primary/30 font-medium"><Shield className="h-3 w-3 mr-1" />Cold Archive</Badge>;
+    }
     if (exp.cleanup_done) {
       return <Badge className="bg-success/20 text-success border-success/30 font-medium"><CheckCircle className="h-3 w-3 mr-1" />Cleaned</Badge>;
     }
-    const isExpired = new Date(exp.period_end).getTime() < Date.now() - 365 * 24 * 60 * 60 * 1000;
+    const isExpired = new Date(exp.period_end).getTime() < Date.now() - 3 * 365 * 24 * 60 * 60 * 1000;
     if (exp.status === 'cleaned' || isExpired) {
       return <Badge className="bg-warning/20 text-warning border-warning/30 font-medium"><Clock className="h-3 w-3 mr-1" />Pending Cleanup</Badge>;
     }
@@ -101,15 +124,15 @@ const DataExportSettings: React.FC = () => {
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="p-4 rounded-lg bg-primary/5 border border-primary/20">
               <h4 className="font-semibold text-sm text-primary mb-1">Raw 5-Min Data</h4>
-              <p className="text-xs text-muted-foreground">Kept for <strong>6–8 months</strong> (max capacity auto-managed safely under 500 MB free tier; hourly archives always preserved)</p>
+              <p className="text-xs text-muted-foreground">Kept live in database for <strong>60 days</strong>, then automatically gzip-archived into Storage before DB pruning</p>
             </div>
             <div className="p-4 rounded-lg bg-success/5 border border-success/20">
               <h4 className="font-semibold text-sm text-success mb-1">Hourly Aggregates</h4>
-              <p className="text-xs text-muted-foreground">Preserved in database for <strong>1 year</strong>, and automatically exported every <strong>3 months</strong> as CSV via email + download</p>
+              <p className="text-xs text-muted-foreground">Preserved live in database for <strong>3 years</strong> for fast charts, plus exported quarterly as CSV reports</p>
             </div>
             <div className="p-4 rounded-lg bg-warning/5 border border-warning/20">
-              <h4 className="font-semibold text-sm text-warning mb-1">1-Year Cleanup</h4>
-              <p className="text-xs text-muted-foreground"><strong>Rolling Monthly Deletion</strong> — Data older than 12 months is automatically deleted in 1-month blocks to keep database size lightweight</p>
+              <h4 className="font-semibold text-sm text-warning mb-1">Permanent Cold Archive</h4>
+              <p className="text-xs text-muted-foreground"><strong>Archive-Before-Delete</strong> — Monthly compressed archives (`.csv.gz`) stay accessible forever in History & Exports</p>
             </div>
           </div>
         </CardContent>
@@ -154,7 +177,11 @@ const DataExportSettings: React.FC = () => {
                         </TableCell>
                         <TableCell className="font-bold">{exp.record_count?.toLocaleString() || '0'}</TableCell>
                         <TableCell>
-                          {exp.email_sent ? (
+                          {exp.export_type === 'raw_monthly' ? (
+                            <Badge variant="outline" className="font-medium text-muted-foreground">
+                              {exp.compressed_bytes ? `${Math.max(1, Math.round(exp.compressed_bytes / 1024))} KB gz` : 'Storage'}
+                            </Badge>
+                          ) : exp.email_sent ? (
                             <Badge className="bg-success/20 text-success border-success/30 font-medium">Sent</Badge>
                           ) : (
                             <Badge className="bg-warning/20 text-warning border-warning/30 font-medium">Pending</Badge>

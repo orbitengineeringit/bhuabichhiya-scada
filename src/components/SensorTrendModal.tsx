@@ -16,6 +16,7 @@ import { CalendarIcon, Loader2, TrendingUp, History, RefreshCw, Activity, BarCha
 import { cn } from '@/lib/utils';
 import { logError } from '@/lib/errorLogger';
 import { filterValidTrendRows } from '@/lib/trendUtils';
+import { fetchColdArchiveSeries } from '@/lib/coldArchive';
 import { useIsMobile } from '@/hooks/use-mobile';
 import {
   LineChart,
@@ -226,6 +227,21 @@ const SensorTrendModal: React.FC<SensorTrendModalProps> = ({
           } else {
             hasMore = false;
           }
+        }
+      }
+      // Fallback to compressed monthly Storage cold archives for older historical dates
+      if (allData.length === 0) {
+        const coldRows = await fetchColdArchiveSeries({
+          startIso: startTime,
+          endIso: endTime,
+          tagId,
+          section,
+          ascending: true,
+        });
+        if (coldRows.length > 0) {
+          allData = filterValidTrendRows(
+            coldRows.map((row) => ({ timestamp: row.timestamp, value: row.value }))
+          );
         }
       }
       if (allData.length > 0) {

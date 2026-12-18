@@ -19,13 +19,14 @@ export const useAutoExportDownload = () => {
         const { data: pendingExports } = await supabase
           .from('data_exports')
           .select('*')
+          .eq('export_type', 'summary_quarterly')
           .eq('downloaded', false)
           .eq('status', 'exported')
           .order('created_at', { ascending: false })
           .limit(1);
 
         if (pendingExports && pendingExports.length > 0) {
-          const exp = pendingExports[0] as any;
+          const exp = pendingExports[0] as { id: string; file_path: string | null; record_count: number | null };
 
           toast.info(
             `📊 Data export available (${exp.record_count?.toLocaleString() || 0} records)`,

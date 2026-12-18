@@ -36,6 +36,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
 import { logError } from '@/lib/errorLogger';
+import { fetchColdArchiveSeries, type ColdArchiveRow } from '@/lib/coldArchive';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -282,6 +283,15 @@ const mapAggregateRow = (row: { id: string; tag_id: string; section: string; avg
   tag_config: SENSOR_META_BY_TAG.get(row.tag_id) ?? null,
 });
 
+const mapColdArchiveRow = (row: ColdArchiveRow): HistorianLog => ({
+  id: row.id,
+  tag_id: row.tag_id,
+  section: row.section,
+  value: row.value,
+  timestamp: row.timestamp,
+  tag_config: SENSOR_META_BY_TAG.get(row.tag_id) ?? null,
+});
+
 const isFaultValue = (val: number | null | undefined): boolean =>
   val === null || val === undefined || !Number.isFinite(Number(val));
 
@@ -392,16 +402,45 @@ const HistoryPage: React.FC = () => {
         : (oldestRawTs && new Date(startTime).getTime() < new Date(oldestRawTs).getTime() ? oldestRawTs : undefined);
 
       let aggCount = 0;
+      let oldestAggTs: string | null = null;
       if (aggUpperBound !== undefined) {
-        const aggCountRes = await applyHistoryFilters(
-          supabase.from('historian_aggregates').select('*', { count: 'exact', head: true }),
-          'bucket_start', startTime, endTime, aggUpperBound
-        );
+        const [aggCountRes, oldestAggRes] = await Promise.all([
+          applyHistoryFilters(
+            supabase.from('historian_aggregates').select('*', { count: 'exact', head: true }),
+            'bucket_start', startTime, endTime, aggUpperBound
+          ),
+          applyHistoryFilters(
+            supabase.from('historian_aggregates')
+              .select('bucket_start')
+              .order('bucket_start', { ascending: true })
+              .order('id', { ascending: true })
+              .limit(1)
+              .maybeSingle(),
+            'bucket_start', startTime, endTime, aggUpperBound
+          ),
+        ]);
         if (aggCountRes.error) throw aggCountRes.error;
+        if (oldestAggRes.error) throw oldestAggRes.error;
         aggCount = aggCountRes.count || 0;
+        oldestAggTs = (oldestAggRes.data as { bucket_start: string } | null)?.bucket_start ?? null;
       }
 
-      const countVal = rawCount + aggCount;
+      const oldestDbTs = oldestAggTs ?? oldestRawTs;
+      const needsColdArchive =
+        (rawCount + aggCount === 0) ||
+        (oldestDbTs !== null && new Date(startTime).getTime() < new Date(oldestDbTs).getTime());
+
+      let coldRows: ColdArchiveRow[] = [];
+      if (needsColdArchive) {
+        coldRows = await fetchColdArchiveSeries({
+          startIso: startTime,
+          endIso: rawCount + aggCount === 0 ? endTime : (oldestDbTs ?? endTime),
+          assets: globalFilters.assets,
+          ascending: false,
+        });
+      }
+
+      const countVal = rawCount + aggCount + coldRows.length;
       const rows: HistorianLog[] = [];
 
       if (offset < rawCount) {
@@ -420,11 +459,11 @@ const HistoryPage: React.FC = () => {
         rows.push(...((dataResult.data || []) as unknown as HistorianLog[]).map(mapRawLogRow));
       }
 
-      const remainingNeeded = effectivePageSize - rows.length;
-      if (remainingNeeded > 0 && aggCount > 0 && aggUpperBound !== undefined) {
+      const remainingAfterRaw = effectivePageSize - rows.length;
+      if (remainingAfterRaw > 0 && aggCount > 0 && aggUpperBound !== undefined) {
         const aggOffset = Math.max(0, offset - rawCount);
         if (aggOffset < aggCount) {
-          const aggTo = Math.min(aggOffset + remainingNeeded - 1, aggCount - 1);
+          const aggTo = Math.min(aggOffset + remainingAfterRaw - 1, aggCount - 1);
           const aggDataRes = await applyHistoryFilters(
             supabase.from('historian_aggregates')
               .select('id, tag_id, section, avg_value, bucket_start')
@@ -440,8 +479,20 @@ const HistoryPage: React.FC = () => {
         }
       }
 
+      const remainingAfterAgg = effectivePageSize - rows.length;
+      if (remainingAfterAgg > 0 && coldRows.length > 0) {
+        const coldOffset = Math.max(0, offset - rawCount - aggCount);
+        if (coldOffset < coldRows.length) {
+          rows.push(...coldRows.slice(coldOffset, coldOffset + remainingAfterAgg).map(mapColdArchiveRow));
+        }
+      }
+
       const sourceUsed: 'raw' | 'archived' | 'mixed' =
-        rawCount > 0 && aggCount > 0 ? 'mixed' : aggCount > 0 ? 'archived' : 'raw';
+        rawCount > 0 && (aggCount > 0 || coldRows.length > 0)
+          ? 'mixed'
+          : (aggCount > 0 || coldRows.length > 0)
+            ? 'archived'
+            : 'raw';
 
       setTotalCount(countVal);
       setLogs(rows);
@@ -464,7 +515,7 @@ const HistoryPage: React.FC = () => {
     } finally {
       setIsLoading(false);
     }
-  }, [globalFilters.startDate, globalFilters.endDate, pageSize, applyHistoryFilters, toast]);
+  }, [globalFilters.startDate, globalFilters.endDate, globalFilters.assets, pageSize, applyHistoryFilters, toast]);
 
   useEffect(() => {
     if (autoRefresh && globalFilters.startDate && globalFilters.endDate && totalCount > 0) {
@@ -512,16 +563,44 @@ const HistoryPage: React.FC = () => {
         : (oldestRawTs && new Date(startTime).getTime() < new Date(oldestRawTs).getTime() ? oldestRawTs : undefined);
 
       let aggTotal = 0;
+      let oldestAggExportTs: string | null = null;
       if (aggUpperBound !== undefined) {
-        const { count: aggCount, error: aggErr } = await applyHistoryFilters(
-          supabase.from('historian_aggregates').select('*', { count: 'exact', head: true }),
-          'bucket_start', startTime, endTime, aggUpperBound
-        );
+        const [{ count: aggCount, error: aggErr }, { data: oldestAggRow, error: oldestAggErr }] = await Promise.all([
+          applyHistoryFilters(
+            supabase.from('historian_aggregates').select('*', { count: 'exact', head: true }),
+            'bucket_start', startTime, endTime, aggUpperBound
+          ),
+          applyHistoryFilters(
+            supabase.from('historian_aggregates')
+              .select('bucket_start')
+              .order('bucket_start', { ascending: true })
+              .order('id', { ascending: true })
+              .limit(1)
+              .maybeSingle(),
+            'bucket_start', startTime, endTime, aggUpperBound
+          ),
+        ]);
         if (aggErr) throw aggErr;
+        if (oldestAggErr) throw oldestAggErr;
         aggTotal = aggCount || 0;
+        oldestAggExportTs = (oldestAggRow as { bucket_start: string } | null)?.bucket_start ?? null;
       }
 
-      const totalCountVal = rawTotal + aggTotal;
+      const oldestDbExportTs = oldestAggExportTs ?? oldestRawTs;
+      const needsColdArchiveExport =
+        (rawTotal + aggTotal === 0) ||
+        (oldestDbExportTs !== null && new Date(startTime).getTime() < new Date(oldestDbExportTs).getTime());
+
+      const coldExportRows = needsColdArchiveExport
+        ? await fetchColdArchiveSeries({
+            startIso: startTime,
+            endIso: rawTotal + aggTotal === 0 ? endTime : (oldestDbExportTs ?? endTime),
+            assets: globalFilters.assets,
+            ascending: false,
+          })
+        : [];
+
+      const totalCountVal = rawTotal + aggTotal + coldExportRows.length;
 
       const estSec = Math.max(2, Math.ceil(totalCountVal / 3500));
       setExportProgress(p => ({ ...p, phase: 'fetching', total: totalCountVal, estSec }));
@@ -590,6 +669,14 @@ const HistoryPage: React.FC = () => {
         }
       };
       await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+
+      if (coldExportRows.length > 0) {
+        for (let i = 0; i < coldExportRows.length; i++) {
+          allData[rawTotal + aggTotal + i] = mapColdArchiveRow(coldExportRows[i]);
+        }
+        fetchedSoFar += coldExportRows.length;
+        setExportProgress(p => ({ ...p, fetched: fetchedSoFar }));
+      }
 
       // Phase 3a: downsample by chosen interval (per-tag bucket = keep latest sample in bucket)
       let processed: HistorianLog[] = allData.filter(Boolean);
@@ -796,7 +883,7 @@ const HistoryPage: React.FC = () => {
     } finally {
       setIsExporting(false);
     }
-  }, [globalFilters.startDate, globalFilters.endDate, applyHistoryFilters, toast, plantName, exportInterval]);
+  }, [globalFilters.startDate, globalFilters.endDate, globalFilters.assets, applyHistoryFilters, toast, plantName, exportInterval]);
 
   const paginationInfo = useMemo(() => {
     if (totalPages <= 1) return null;
