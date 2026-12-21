@@ -143,10 +143,10 @@ Deno.test("cold start uses last known historian timestamp and values without tre
 
 Deno.test("offline startup without history stays quiet until the warning threshold", () => {
   const empty = emptyStationEvidence();
-  for (const age of [0, 14, 15, 19]) {
+  for (const age of [0, 14, 15, 29, 34]) {
     assert.equal(sweep(isolated, empty, start + age * MINUTE).events.length, 0);
   }
-  const warned = sweep(isolated, empty, start + 20 * MINUTE);
+  const warned = sweep(isolated, empty, start + 35 * MINUTE);
   assert.equal(
     warned.events.filter((event) => event.kind === "offline-warning").length,
     1,
@@ -159,7 +159,7 @@ Deno.test("offline startup without history stays quiet until the warning thresho
 Deno.test("six-hour escalation and 24-hour reminders depend on Slack acknowledgment", () => {
   const evidence = observe(intake, emptyStationEvidence(), start, { [pt]: 1 });
   const site = createSiteState(start);
-  const warningAt = start + 20 * MINUTE;
+  const warningAt = start + 35 * MINUTE;
   const warned = sweep(intake, evidence, warningAt, site);
   const warnedSite = acknowledgeAlerts(site, warned.events, warningAt);
   assert.equal(
@@ -191,7 +191,7 @@ Deno.test("six-hour escalation and 24-hour reminders depend on Slack acknowledgm
 });
 
 Deno.test("all stations down produce one site-wide alert without attributing individual SIM failures", () => {
-  const now = start + 20 * MINUTE;
+  const now = start + 35 * MINUTE;
   const site = healthyCollector(createSiteState(start), now);
   const result = planAlerts(alertConfig, {}, site, now);
   assert.equal(result.events.length, 1);
@@ -201,7 +201,7 @@ Deno.test("all stations down produce one site-wide alert without attributing ind
 });
 
 Deno.test("collector failure suppresses station SIM escalation even with recent station data", () => {
-  const now = start + 30 * MINUTE;
+  const now = start + 35 * MINUTE;
   const site = {
     ...createSiteState(start),
     collector: {
@@ -241,10 +241,10 @@ Deno.test("retained, out-of-order, blank and unmapped observations cannot renew 
 Deno.test("recovery needs a delivered outage and sustained fresh observations", () => {
   const site = createSiteState(start);
   const old = observe(intake, emptyStationEvidence(), start, { [pt]: 2 });
-  const warningAt = start + 20 * MINUTE;
+  const warningAt = start + 35 * MINUTE;
   const warning = sweep(intake, old, warningAt, site);
   const delivered = acknowledgeAlerts(site, warning.events, warningAt);
-  const resumed = start + 24 * MINUTE;
+  const resumed = start + 40 * MINUTE;
   const first = observe(intake, old, resumed, { [pt]: 2 });
   assert.equal(sweep(intake, first, resumed, delivered).events.length, 0);
   assert.equal(
@@ -261,19 +261,19 @@ Deno.test("recovery needs a delivered outage and sustained fresh observations", 
     recovery.events.filter((event) => event.kind === "recovery").length,
     1,
   );
-  assert.match(recovery.text ?? "", /24m|24 min/i);
+  assert.match(recovery.text ?? "", /40m|40 min/i);
   assert.match(recovery.text ?? "", /no confirmed field faults across 1\/6/i);
 });
 
 Deno.test("repeated offline/online transitions within two hours yield one flapping alert", () => {
   const evidence = fill(intake, emptyStationEvidence(), start, { [pt]: 2 }, [
     0,
-    21,
-    42,
-    47,
-    52,
+    31,
+    62,
+    67,
+    72,
   ]);
-  const now = start + 52 * MINUTE;
+  const now = start + 72 * MINUTE;
   const site = createSiteState(start);
   const alerted = sweep(intake, evidence, now, site);
   assert.equal(
@@ -303,13 +303,13 @@ Deno.test("pressure at -0.05 bar is standby drift; persistent negative, high, an
   }
   const fault = fill(intake, emptyStationEvidence(), start, { [pt]: -0.051 });
   assert.ok(
-    sweep(intake, fault, start + 25 * MINUTE, createSiteState(start - HOUR))
+    sweep(intake, fault, start + 35 * MINUTE, createSiteState(start - HOUR))
       .events.every((event) => event.kind !== "sensor-fault"),
   );
-  const live = fill(intake, emptyStationEvidence(), start + 20 * MINUTE, {
+  const live = fill(intake, emptyStationEvidence(), start + 30 * MINUTE, {
     [pt]: -0.051,
   });
-  const result = sweep(intake, live, start + 22 * MINUTE);
+  const result = sweep(intake, live, start + 32 * MINUTE);
   assert.ok(result.events.some((event) => event.kind === "sensor-fault"));
   assert.match(result.text ?? "", /FIELD \/ SENSOR FAULT/);
 });
@@ -411,7 +411,7 @@ Deno.test("per-tag impossible jump and flatline require explicit commissioning t
 });
 
 Deno.test("complete all-zero analog collapse triggers PLC freeze while partial zeros do not", () => {
-  const base = start + 20 * MINUTE;
+  const base = start + 35 * MINUTE;
   const partial = fill(intake, emptyStationEvidence(), base, { [pt]: 0 });
   assert.equal(partial.zero, null);
   const zeros = Object.fromEntries(
@@ -551,7 +551,7 @@ Deno.test("daily digest is confined to 09:08–09:30 IST and acknowledgment surv
 });
 
 Deno.test("persisted backoff suppresses sends until its expiry and does not acknowledge events", () => {
-  const now = start + 20 * MINUTE;
+  const now = start + 35 * MINUTE;
   const saved = JSON.parse(
     JSON.stringify({
       ...createSiteState(start),

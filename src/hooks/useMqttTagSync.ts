@@ -9,6 +9,7 @@ import {
   ALL_OHT_SENSORS, INTAKE_SENSORS, WTP_SENSORS, ALL_SENSORS,
   VALID_OHT_KEYS, VALID_INTAKE_KEYS, VALID_WTP_KEYS,
   BuaBicchiyaSensor, PT_TO_PUMP_MAP, normalizeOhtMqttKey, normalizeWtpMqttKey, normalizeIntakeMqttKey,
+  resolveWtpCwrLevelPct,
 } from '@/config/buaBicchiyaSensors';
 import {
   getStationKey,
@@ -105,12 +106,11 @@ export const evaluateValidLogTransition = (
   return { shouldQueue: false, value: displayValue };
 };
 
-const isCorruptNumericValue = (sensor: BuaBicchiyaSensor, value: number): boolean => {
+export const isCorruptNumericValue = (sensor: BuaBicchiyaSensor, value: number): boolean => {
   const isNegativeOverflow = value < sensor.min - Math.max(1.0, sensor.max * 0.1);
   const isPositiveOverflow =
     value > sensor.max * 2.0 ||
-    value === 32767 ||
-    value === 65535 ||
+    (sensor.type !== 'totalizer' && (value === 32767 || value === 65535)) ||
     value > 1e10;
   return isNegativeOverflow || isPositiveOverflow;
 };
@@ -542,10 +542,31 @@ export const useMqttTagSync = (
       return rawKey;
     };
 
+    // Resolve WTP CWR level (WTP-LT-CW) with priority fallback:
+    // primary LT_level_per1 / LT_level_per / CWR_LEVEL (%), falling back to cwr_lvl_mtr (4 m full scale)
+    // only when primary is absent, faulted (null), or corrupt — avoiding false null faults or collisions.
+    const effectiveEntries: Array<[string, string | number | null]> = [];
+    if (section === 'wtp') {
+      const cwrSensor = sensors.find(s => s.id === 'WTP-LT-CW');
+      const cwrResolution = resolveWtpCwrLevelPct(
+        payload,
+        cwrSensor ? (v) => isCorruptNumericValue(cwrSensor, v) : undefined
+      );
+      for (const [rawKey, rawValue] of Object.entries(payload)) {
+        if (normalizeWtpMqttKey(rawKey) === 'CWR_LEVEL') continue;
+        effectiveEntries.push([rawKey, rawValue]);
+      }
+      if (cwrResolution.hasInput) {
+        effectiveEntries.push(['CWR_LEVEL', cwrResolution.value]);
+      }
+    } else {
+      effectiveEntries.push(...Object.entries(payload));
+    }
+
     // Pre-populate latestValues with all valid normalized numeric values from the incoming payload
     // so cross-sensor checks (e.g. WTP-LT-CW echo jitter vs WTP-Flow-IN, PT vs Flow) are order-independent.
     const incomingSensorIds = new Set<string>();
-    for (const [rawKey, rawValue] of Object.entries(payload)) {
+    for (const [rawKey, rawValue] of effectiveEntries) {
       const mqttKey = normalizeKeyForSection(rawKey);
       if (!validKeys.includes(rawKey) && !validKeys.includes(mqttKey)) continue;
       const sensor = sensors.find(s => s.mqttKey === mqttKey || s.mqttKey === rawKey);
@@ -565,7 +586,7 @@ export const useMqttTagSync = (
     const processedSensorIds = new Set<string>();
     const pendingUpdates = new Map<string, number>();
 
-    for (const [rawKey, rawValue] of Object.entries(payload)) {
+    for (const [rawKey, rawValue] of effectiveEntries) {
       const mqttKey = normalizeKeyForSection(rawKey);
       if (!validKeys.includes(rawKey) && !validKeys.includes(mqttKey)) continue;
 

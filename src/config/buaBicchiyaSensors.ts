@@ -205,14 +205,76 @@ export const VALID_WTP_KEYS = [
   'PH', 'CL', 'TR', 'RAW_PH', 'RAW_TR', 'CW_PH', 'CW_CL', 'CW_TR',
   'TOTALIZER', 'FLOW_TOTALIZER', 'KW',
   // New WTP RTU keys (r_data names)
-  'LT_level_per1', 'flow_rate1', 'totalizer1',
+  'LT_level_per1', 'LT_level_per', 'cwr_lvl_mtr', 'flow_rate1', 'totalizer1',
   'pump1_pt1', 'pump2_pt', 'pt_common',
   'ph', 'chlorine', 'turbidity',
 ];
 
+export const WTP_CWR_FULL_SCALE_M = 4;
+export const WTP_CWR_MTR_MIN_VALID = -0.5;
+export const WTP_CWR_MTR_MAX_VALID = 6.0;
+
+/**
+ * Convert raw `cwr_lvl_mtr` (4 m full scale) to percentage (0-100%), returning `null`
+ * if non-numeric or outside physical sanity bounds (`< -0.5` or `> 6.0`).
+ */
+export const convertWtpCwrMetersToPct = (rawValue: unknown): number | null => {
+  if (rawValue === null || rawValue === undefined) return null;
+  const numeric = typeof rawValue === 'string' ? parseFloat(rawValue) : rawValue;
+  if (typeof numeric !== 'number' || !Number.isFinite(numeric)) return null;
+  if (numeric < WTP_CWR_MTR_MIN_VALID || numeric > WTP_CWR_MTR_MAX_VALID) return null;
+  return Math.round(Math.min(100, Math.max(0, (numeric / WTP_CWR_FULL_SCALE_M) * 100)) * 10) / 10;
+};
+
+/**
+ * Resolve canonical `WTP-LT-CW` percentage from a raw WTP payload with priority fallback:
+ * primary `LT_level_per1` / `LT_level_per` / `CWR_LEVEL` (0-100%), falling back to
+ * `cwr_lvl_mtr` (4 m full scale) only when primary is absent, faulted (`null`), or corrupt.
+ */
+export const resolveWtpCwrLevelPct = (
+  payload: Record<string, string | number | null>,
+  isCorruptPrimary?: (value: number) => boolean,
+): { hasInput: boolean; value: number | null; source: 'primary' | 'meter_fallback' | 'none' } => {
+  let hasPrimary = false;
+  let primaryValid: number | null = null;
+  let hasMeter = false;
+  let meterRaw: string | number | null | undefined;
+
+  for (const [rawKey, rawVal] of Object.entries(payload)) {
+    const upper = rawKey.trim().toUpperCase();
+    if (upper === 'LT_LEVEL_PER1' || upper === 'LT_LEVEL_PER' || upper === 'CWR_LEVEL') {
+      hasPrimary = true;
+      if (rawVal !== null && rawVal !== undefined && primaryValid === null) {
+        const numeric = typeof rawVal === 'string' ? parseFloat(rawVal) : rawVal;
+        if (typeof numeric === 'number' && Number.isFinite(numeric) && !(isCorruptPrimary && isCorruptPrimary(numeric))) {
+          primaryValid = numeric;
+        }
+      }
+    } else if (upper === 'CWR_LVL_MTR') {
+      hasMeter = true;
+      if (meterRaw === undefined) {
+        meterRaw = rawVal;
+      }
+    }
+  }
+
+  if (primaryValid !== null) {
+    return { hasInput: true, value: primaryValid, source: 'primary' };
+  }
+  if (hasMeter) {
+    return { hasInput: true, value: convertWtpCwrMetersToPct(meterRaw), source: 'meter_fallback' };
+  }
+  if (hasPrimary) {
+    return { hasInput: true, value: null, source: 'primary' };
+  }
+  return { hasInput: false, value: null, source: 'none' };
+};
+
 const WTP_MQTT_KEY_MAP: Record<string, string> = {
   // New RTU keys -> canonical WTP_SENSORS mqttKey
   LT_LEVEL_PER1: 'CWR_LEVEL',
+  LT_LEVEL_PER: 'CWR_LEVEL',
+  CWR_LVL_MTR: 'CWR_LEVEL',
   FLOW_RATE1: 'FLOW',
   TOTALIZER1: 'TOTALIZER',
   PUMP1_PT1: 'PT_01',

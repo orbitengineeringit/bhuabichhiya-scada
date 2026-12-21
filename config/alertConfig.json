@@ -1,13 +1,13 @@
 {
   "siteName": "Bhua Bicchiya",
   "settings": {
-    "offlineGraceMinutes": 15,
-    "warningMinutes": 20,
+    "offlineGraceMinutes": 30,
+    "warningMinutes": 35,
     "criticalMinutes": 360,
     "criticalReminderMinutes": 1440,
     "startupWarmupMinutes": 15,
     "recoveryStableMinutes": 10,
-    "maxObservationGapMinutes": 12,
+    "maxObservationGapMinutes": 15,
     "analogFrameSkewSeconds": 30,
     "flapWindowMinutes": 120,
     "flapTransitions": 3,

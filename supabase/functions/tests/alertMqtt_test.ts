@@ -9,6 +9,7 @@ import {
   recordObservation,
 } from "../_shared/alertEvidence.ts";
 import {
+  type FallbackTagRule,
   fingerprintProcessValues,
   parseMqttReadings,
 } from "../_shared/alertMqtt.ts";
@@ -151,6 +152,7 @@ Deno.test("partial observations sustain unchanged process fingerprints between f
 
 const wtpAliases = new Map([
   ["CWR_LEVEL", "WTP-LT-CW"],
+  ["LT_LEVEL_PER", "WTP-LT-CW"],
   ["LT_LEVEL_PER1", "WTP-LT-CW"],
   ["FLOW", "WTP-Flow-IN"],
   ["FLOW_IN", "WTP-Flow-IN"],
@@ -174,6 +176,20 @@ const wtpAliases = new Map([
   ["TURBIDITY", "WTP-TA"],
 ]);
 
+const wtpFallbacks = new Map<string, FallbackTagRule>([
+  [
+    "CWR_LVL_MTR",
+    {
+      targetTag: "WTP-LT-CW",
+      transform: (mtr) =>
+        !Number.isFinite(mtr) || mtr < -0.5 || mtr > 6.0
+          ? null
+          : Math.round(Math.min(100, Math.max(0, (mtr / 4) * 100)) * 10) / 10,
+      tokenPrefix: "mtr:",
+    },
+  ],
+]);
+
 const EXACT_WTP_PAYLOAD =
   '{"params":{"dir":"up","id":"00601926072200006541","r_data":[{"name":"LT_level_per1","value":"62","err":"0"},{"name":"flow_rate1","value":"65.5938","err":"0"},{"name":"totalizer1","value":"16915.2","err":"0"},{"name":"pump1_pt1","value":"0","err":"0"},{"name":"pump2_pt","value":"3.3857","err":"0"},{"name":"pt_common","value":"3.41557","err":"0"},{"name":"ph","value":"7.93647","err":"0"},{"name":"chlorine","value":"2.14327","err":"0"},{"name":"turbidity","value":"1.98197","err":"0"},{"name":"cwr_lvl_mtr","value":"2.49445","err":"0"}]}}';
 
@@ -187,6 +203,7 @@ Deno.test("parses exact Orbit/BICHIYA/WTP/0000000001 params.r_data payload into 
     (key) => key.toUpperCase(),
     undefined,
     tokens,
+    wtpFallbacks,
   );
   assert.deepEqual(
     { ...readings },
@@ -205,6 +222,66 @@ Deno.test("parses exact Orbit/BICHIYA/WTP/0000000001 params.r_data payload into 
   assert.equal(Object.hasOwn(readings, "shouldNotMatch"), false);
   assert.equal(tokens.get("WTP-LT-CW"), '"62"');
   assert.equal(tokens.get("WTP-CL"), '"2.14327"');
+});
+
+Deno.test("WTP CWR Level falls back to cwr_lvl_mtr (4m scale) when LT_level_per1 errors or is absent, without colliding", () => {
+  const fallbackPayload = JSON.stringify({
+    params: {
+      dir: "up",
+      id: "00601926072200006541",
+      r_data: [
+        { name: "LT_level_per1", err: "2" },
+        { name: "flow_rate1", value: "65.5938", err: "0" },
+        { name: "cwr_lvl_mtr", value: "3", err: "0" },
+      ],
+    },
+  });
+  const tokens = new Map<string, string>();
+  const readings = parseMqttReadings(
+    fallbackPayload,
+    wtpAliases,
+    (key) => key.toUpperCase(),
+    undefined,
+    tokens,
+    wtpFallbacks,
+  );
+  assert.equal(readings["WTP-LT-CW"], 75);
+  assert.equal(readings["WTP-Flow-IN"], 65.5938);
+  assert.equal(tokens.get("WTP-LT-CW"), 'mtr:"3"');
+
+  // Decimal meter value converts cleanly (2.49445 / 4 * 100 = 62.36125 -> 62.4)
+  const decimalReadings = parseMqttReadings(
+    JSON.stringify({
+      params: { r_data: [{ name: "cwr_lvl_mtr", value: "2.49445", err: "0" }] },
+    }),
+    wtpAliases,
+    (key) => key.toUpperCase(),
+    undefined,
+    undefined,
+    wtpFallbacks,
+  );
+  assert.equal(decimalReadings["WTP-LT-CW"], 62.4);
+
+  // Corrupt meter values (< -0.5 or > 6.0) or dual errors emit null fault without token
+  for (const badMtr of [
+    { name: "cwr_lvl_mtr", value: "-0.6", err: "0" },
+    { name: "cwr_lvl_mtr", value: "6.5", err: "0" },
+    { name: "cwr_lvl_mtr", value: "3", err: "1" },
+  ]) {
+    const badTokens = new Map<string, string>();
+    const badReadings = parseMqttReadings(
+      JSON.stringify({
+        params: { r_data: [{ name: "LT_level_per1", err: "2" }, badMtr] },
+      }),
+      wtpAliases,
+      (key) => key.toUpperCase(),
+      undefined,
+      badTokens,
+      wtpFallbacks,
+    );
+    assert.equal(badReadings["WTP-LT-CW"], null);
+    assert.equal(badTokens.has("WTP-LT-CW"), false);
+  }
 });
 
 Deno.test("handles non-zero r_data err flags as null faults without rawTokens and guards duplicate collisions", () => {

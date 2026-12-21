@@ -30,15 +30,18 @@ import {
   VALID_OHT_KEYS,
   VALID_WTP_KEYS,
   WTP_SENSORS,
+  convertWtpCwrMetersToPct,
   normalizeIntakeMqttKey,
   normalizeOhtMqttKey,
   normalizeWtpMqttKey,
+  resolveWtpCwrLevelPct,
 } from '@/config/buaBicchiyaSensors';
 import {
   applyTagUpdates,
   evaluateCorruptLogTransition,
   evaluateValidLogTransition,
   evaluateWatchdogTags,
+  isCorruptNumericValue,
   isGatewayOfflineFromMap,
   isTagFreshlyConnected,
 } from '@/hooks/useMqttTagSync';
@@ -87,17 +90,17 @@ describe('useTagConnection station keys and defaults', () => {
     assert.equal(getTagStationKey(makeTag({ id: 'OHT3-PT', section: 'oht', subsection: undefined })), 'oht:OHT-3');
   });
 
-  it('uses 10m stale / 15m offline defaults before >=2 valid inter-packet intervals exist', () => {
-    assert.equal(DEFAULT_STALE_AFTER_MS, 600_000);
-    assert.equal(DEFAULT_OFFLINE_AFTER_MS, 900_000);
+  it('uses 15m stale / 45m offline defaults before >=2 valid inter-packet intervals exist', () => {
+    assert.equal(DEFAULT_STALE_AFTER_MS, 900_000);
+    assert.equal(DEFAULT_OFFLINE_AFTER_MS, 2_700_000);
 
     const t0 = 1_700_000_000_000;
     recordStationPacket('intake', t0);
     recordStationPacket('intake', t0 + 30_000); // only 1 interval so far
     const th = getStationThresholds('intake');
     assert.equal(th.observedIntervalMs, null);
-    assert.equal(th.staleAfterMs, 600_000);
-    assert.equal(th.offlineAfterMs, 900_000);
+    assert.equal(th.staleAfterMs, 900_000);
+    assert.equal(th.offlineAfterMs, 2_700_000);
   });
 
   it('ignores burst duplicates (< 5s) and outage recovery gaps (> 15m)', () => {
@@ -121,7 +124,7 @@ describe('useTagConnection per-station adaptive cadences (15s, 30s, 60s, 180s, 3
     resetStationCadence();
   });
 
-  it('computes expected adaptive thresholds for 15s, 30s, 60s, 180s, and 300s RTUs independently', () => {
+  it('computes expected adaptive thresholds (5-15m stale / 15-45m offline) for 15s, 30s, 60s, 180s, and 300s RTUs independently', () => {
     const t0 = 1_700_000_000_000;
     feedStationCadence('intake', t0, [15_000, 15_000]);
     feedStationCadence('wtp', t0, [30_000, 30_000]);
@@ -131,36 +134,36 @@ describe('useTagConnection per-station adaptive cadences (15s, 30s, 60s, 180s, 3
 
     assert.deepEqual(getStationThresholds('intake'), {
       observedIntervalMs: 15_000,
-      staleAfterMs: 180_000,
-      offlineAfterMs: 360_000,
+      staleAfterMs: 300_000,
+      offlineAfterMs: 900_000,
     });
     assert.deepEqual(getStationThresholds('wtp'), {
       observedIntervalMs: 30_000,
-      staleAfterMs: 180_000,
-      offlineAfterMs: 360_000,
+      staleAfterMs: 300_000,
+      offlineAfterMs: 900_000,
     });
     assert.deepEqual(getStationThresholds('oht:OHT-1'), {
       observedIntervalMs: 60_000,
-      staleAfterMs: 210_000,
-      offlineAfterMs: 420_000,
+      staleAfterMs: 300_000,
+      offlineAfterMs: 900_000,
     });
     assert.deepEqual(getStationThresholds('oht:OHT-2'), {
       observedIntervalMs: 180_000,
-      staleAfterMs: 570_000,
-      offlineAfterMs: 900_000,
+      staleAfterMs: 780_000,
+      offlineAfterMs: 1_920_000,
     });
     assert.deepEqual(getStationThresholds('oht:OHT-3'), {
       observedIntervalMs: 300_000,
-      staleAfterMs: 600_000,
-      offlineAfterMs: 900_000,
+      staleAfterMs: 900_000,
+      offlineAfterMs: 2_700_000,
     });
     assert.deepEqual(
       getTagThresholds(makeTag({ id: 'WTP-PH', section: 'wtp', subsection: 'outlet' })),
-      { observedIntervalMs: 30_000, staleAfterMs: 180_000, offlineAfterMs: 360_000 }
+      { observedIntervalMs: 30_000, staleAfterMs: 300_000, offlineAfterMs: 900_000 }
     );
     assert.deepEqual(
       getTagThresholds(makeTag({ id: 'OHT2-PT', section: 'oht', subsection: 'OHT-2' })),
-      { observedIntervalMs: 180_000, staleAfterMs: 570_000, offlineAfterMs: 900_000 }
+      { observedIntervalMs: 180_000, staleAfterMs: 780_000, offlineAfterMs: 1_920_000 }
     );
   });
 
@@ -169,22 +172,22 @@ describe('useTagConnection per-station adaptive cadences (15s, 30s, 60s, 180s, 3
     const last15s = feedStationCadence('intake', t0, [15_000, 15_000, 15_000]);
     const intTag = makeTag({ id: 'INT-PT1', section: 'intake', lastDataTime: new Date(last15s), value: 3.1 });
 
-    // 15s RTU drops 5 packets (90s silence) -> still fully 'connected' (not stale, not offline!)
-    assert.equal(getTagConnection(intTag, last15s + 90_000), 'connected');
-    assert.equal(isTagLive(intTag, last15s + 90_000), true);
+    // 15s RTU drops 12 packets (180s silence) -> still fully 'connected' (not stale, not offline!)
+    assert.equal(getTagConnection(intTag, last15s + 180_000), 'connected');
+    assert.equal(isTagLive(intTag, last15s + 180_000), true);
 
     // 60s RTU slows down to 180s -> conservative upper estimate widens immediately on the first slow cycle
     feedStationCadence('oht:OHT-1', t0, [60_000, 60_000, 180_000]);
     const th = getStationThresholds('oht:OHT-1');
     assert.equal(th.observedIntervalMs, 180_000);
-    assert.equal(th.staleAfterMs, 570_000);
-    assert.equal(th.offlineAfterMs, 900_000);
+    assert.equal(th.staleAfterMs, 780_000);
+    assert.equal(th.offlineAfterMs, 1_920_000);
   });
 
   it('transitions connected/inactive -> stale -> no-data cleanly when a site stops sending', () => {
     const t0 = 1_700_000_000_000;
     const lastAt = feedStationCadence('oht:OHT-1', t0, [60_000, 60_000]);
-    // stale = 210s, offline = 420s
+    // stale = 300s (5m), offline = 900s (15m)
     const activeTag = makeTag({
       id: 'OHT1-LT',
       section: 'oht',
@@ -200,15 +203,15 @@ describe('useTagConnection per-station adaptive cadences (15s, 30s, 60s, 180s, 3
       lastDataTime: new Date(lastAt),
     });
 
-    assert.equal(getTagConnection(activeTag, lastAt + 120_000), 'connected');
-    assert.equal(getTagConnection(zeroTag, lastAt + 120_000), 'inactive');
+    assert.equal(getTagConnection(activeTag, lastAt + 240_000), 'connected');
+    assert.equal(getTagConnection(zeroTag, lastAt + 240_000), 'inactive');
 
-    assert.equal(getTagConnection(activeTag, lastAt + 211_000), 'stale');
-    assert.equal(isTagLive(activeTag, lastAt + 211_000), true);
-    assert.equal(formatLastSeen(activeTag, lastAt + 211_000), '3m ago');
+    assert.equal(getTagConnection(activeTag, lastAt + 301_000), 'stale');
+    assert.equal(isTagLive(activeTag, lastAt + 301_000), true);
+    assert.equal(formatLastSeen(activeTag, lastAt + 301_000), '5m ago');
 
-    assert.equal(getTagConnection(activeTag, lastAt + 421_000), 'no-data');
-    assert.equal(isTagLive(activeTag, lastAt + 421_000), false);
+    assert.equal(getTagConnection(activeTag, lastAt + 901_000), 'no-data');
+    assert.equal(isTagLive(activeTag, lastAt + 901_000), false);
 
     // Explicit disconnected status also returns no-data
     assert.equal(getTagConnection({ ...activeTag, status: 'disconnected' }, lastAt + 5_000), 'no-data');
@@ -230,29 +233,29 @@ describe('useTagConnection per-station adaptive cadences (15s, 30s, 60s, 180s, 3
     assert.equal(liveSummary.state, 'live');
     assert.equal(liveSummary.latestDataTime?.getTime(), lastAt);
 
-    const staleSummary = getSectionConnectionSummary(tags, lastAt + 200_000);
+    const staleSummary = getSectionConnectionSummary(tags, lastAt + 350_000);
     assert.equal(staleSummary.liveCount, 0);
     assert.equal(staleSummary.staleCount, 2);
     assert.equal(staleSummary.state, 'stale');
 
-    const offlineSummary = getSectionConnectionSummary(tags, lastAt + 400_000);
+    const offlineSummary = getSectionConnectionSummary(tags, lastAt + 950_000);
     assert.equal(offlineSummary.offlineCount, 2);
     assert.equal(offlineSummary.state, 'offline');
   });
 });
 
 describe('ScadaContext historian hydration and live MQTT merge guard', () => {
-  const nowMs = 1_700_000_600_000;
+  const nowMs = 1_700_003_600_000;
 
   beforeEach(() => {
     resetStationCadence();
   });
 
-  it('hydrates fresh < 15m historian rows (connected/inactive <= 10m including 564s gap, stale 10-15m) and keeps expired > 15m rows offline', () => {
-    const freshTs = new Date(nowMs - 564_000).toISOString(); // 9m 24s gap when scada-ingest misses one 42s cycle
+  it('hydrates fresh < 45m historian rows (connected/inactive <= 15m, stale 15-45m) and keeps expired > 45m rows offline', () => {
+    const freshTs = new Date(nowMs - 10 * 60_000).toISOString(); // 10m <= 15m default stale
     const zeroTs = new Date(nowMs - 4 * 60_000).toISOString();
-    const staleTs = new Date(nowMs - 12 * 60_000).toISOString();
-    const expiredTs = new Date(nowMs - 16 * 60_000).toISOString();
+    const staleTs = new Date(nowMs - 25 * 60_000).toISOString(); // 25m -> 15m..45m stale
+    const expiredTs = new Date(nowMs - 46 * 60_000).toISOString(); // > 45m offline
 
     const rows: HistorianLogSnapshotRow[] = [
       { section: 'intake', tag_id: 'INT-PT1', value: 3.4, timestamp: freshTs },
@@ -272,7 +275,7 @@ describe('ScadaContext historian hydration and live MQTT merge guard', () => {
       { id: 'cfg-1', section: 'intake', tag_id: 'INT-PT1', high_setpoint: 8, low_setpoint: 1, alarm_enabled: true },
     ];
 
-    const merged = mergeConfigAndHistorianIntoTags(prevTags, 'intake', tagConfigs, latestMap, nowMs);
+    const merged = mergeConfigAndHistorianIntoTags(prevTags, 'intake', tagConfigs, latestMap, nowMs, DEFAULT_OFFLINE_AFTER_MS);
 
     assert.equal(merged[0].value, 3.4);
     assert.equal(merged[0].source, 'historian');
@@ -281,7 +284,7 @@ describe('ScadaContext historian hydration and live MQTT merge guard', () => {
     assert.equal(merged[0].lastDataTime?.toISOString(), freshTs);
     assert.equal(getTagConnection(merged[0], nowMs), 'connected');
 
-    // Expired >15m row stays offline
+    // Expired >45m row stays offline
     assert.equal(merged[1].status, 'unknown');
     assert.equal(merged[1].lastDataTime, undefined);
     assert.equal(getTagConnection(merged[1], nowMs), 'no-data');
@@ -292,9 +295,10 @@ describe('ScadaContext historian hydration and live MQTT merge guard', () => {
     assert.equal(merged[2].source, 'historian');
     assert.equal(getTagConnection(merged[2], nowMs), 'inactive');
 
-    // 12m old row (<15m offline, >10m stale) hydrates and keeps value visible as 'stale'
+    // 25m old row (<45m offline, >15m stale) hydrates and keeps value visible as 'stale'
     assert.equal(merged[3].value, 85.5);
     assert.equal(merged[3].status, 'connected');
+    assert.equal(merged[3].lastDataTime?.toISOString(), staleTs);
     assert.equal(getTagConnection(merged[3], nowMs), 'stale');
     assert.equal(isTagLive(merged[3], nowMs), true);
   });
@@ -393,18 +397,18 @@ describe('MqttContext clientId collision prevention & useMqttTagSync helpers', (
     const wtpAt = feedStationCadence('wtp', t0, [30_000, 30_000]);
     const oht3At = feedStationCadence('oht:OHT-3', t0, [300_000, 300_000]);
 
-    const checkAt = oht3At + 400_000; // 400s elapsed (>360s intake/wtp, <900s OHT-3!)
+    const checkAt = oht3At + 1_200_000; // 1200s elapsed (>900s intake/wtp, <2700s OHT-3!)
     const lastMap = new Map<string, number>([
       ['intake', intakeAt],
       ['wtp', wtpAt],
       ['oht:OHT-3', oht3At],
     ]);
 
-    // OHT-3 is still live within its 900s offline threshold -> gateway NOT offline
+    // OHT-3 is still live within its 2700s (45m) offline threshold -> gateway NOT offline
     assert.equal(isGatewayOfflineFromMap(lastMap, checkAt, []), false);
 
     // Once all observed stations pass their own offline thresholds -> gateway IS offline
-    assert.equal(isGatewayOfflineFromMap(lastMap, oht3At + 901_000, []), true);
+    assert.equal(isGatewayOfflineFromMap(lastMap, oht3At + 2_701_000, []), true);
 
     const intakeMqtt = makeTag({ id: 'INT-PT1', section: 'intake', source: 'mqtt', status: 'connected', lastDataTime: new Date(intakeAt) });
     const oht3Mqtt = makeTag({ id: 'OHT3-LT', section: 'oht', subsection: 'OHT-3', source: 'mqtt', status: 'connected', lastDataTime: new Date(oht3At) });
@@ -419,9 +423,9 @@ describe('MqttContext clientId collision prevention & useMqttTagSync helpers', (
 
     assert.equal(isTagFreshlyConnected(oht3Mqtt, checkAt), true);
 
-    const evalRes = evaluateWatchdogTags([intakeMqtt, oht3Mqtt, wtpHistorianExpired], oht3At + 400_000);
+    const evalRes = evaluateWatchdogTags([intakeMqtt, oht3Mqtt, wtpHistorianExpired], oht3At + 1_200_000);
     assert.equal(evalRes.changed, true);
-    // Intake (mqtt, >360s) disconnects + alarms; OHT-3 (mqtt, <900s) stays connected; WTP (historian, >360s) disconnects silently without alarm!
+    // Intake (mqtt, >900s) disconnects + alarms; OHT-3 (mqtt, <2700s) stays connected; WTP (historian, >900s) disconnects silently without alarm!
     assert.equal(evalRes.nextTags[0].status, 'disconnected');
     assert.equal(evalRes.nextTags[1].status, 'connected');
     assert.equal(evalRes.nextTags[2].status, 'disconnected');
@@ -578,7 +582,7 @@ describe('WTP / OHT RTU mapping, fault log deduplication, and trend null filteri
     resetStationCadence();
   });
 
-  it('parses and maps live Dec 15 WTP params.r_data packet including err:"2", ph=7, chlorine=0, turbidity=0, and decimal readings', () => {
+  it('parses and maps live WTP params.r_data packet using cwr_lvl_mtr fallback when LT_level_per1 has err:"2" without false null fault', () => {
     const rawPayload = JSON.stringify({
       params: {
         dir: 'up',
@@ -593,7 +597,7 @@ describe('WTP / OHT RTU mapping, fault log deduplication, and trend null filteri
           { name: 'ph', value: '7.16', err: '0' },
           { name: 'chlorine', value: '0', err: '0' },
           { name: 'turbidity', value: '0', err: '0' },
-          { name: 'cwr_lvl_mtr', value: '4', err: '0' },
+          { name: 'cwr_lvl_mtr', value: '3', err: '0' },
         ],
       },
     });
@@ -603,18 +607,37 @@ describe('WTP / OHT RTU mapping, fault log deduplication, and trend null filteri
     parsedChunks.forEach(chunk => Object.assign(combinedPayload, chunk));
 
     assert.equal(combinedPayload.LT_level_per1, null);
+    assert.equal(combinedPayload.cwr_lvl_mtr, '3');
     assert.equal(combinedPayload.ph, '7.16');
     assert.equal(combinedPayload.chlorine, '0');
     assert.equal(combinedPayload.turbidity, '0');
 
+    const cwrRes = resolveWtpCwrLevelPct(combinedPayload);
+    assert.deepEqual(cwrRes, { hasInput: true, value: 75, source: 'meter_fallback' });
+
+    const effectiveEntries: Array<[string, string | number | null]> = [];
+    for (const [k, v] of Object.entries(combinedPayload)) {
+      if (normalizeWtpMqttKey(k) === 'CWR_LEVEL') continue;
+      effectiveEntries.push([k, v]);
+    }
+    if (cwrRes.hasInput) effectiveEntries.push(['CWR_LEVEL', cwrRes.value]);
+
     const updates = new Map<string, number>();
-    for (const [rawKey, rawVal] of Object.entries(combinedPayload)) {
+    const corruptTags: string[] = [];
+    for (const [rawKey, rawVal] of effectiveEntries) {
       const mqttKey = normalizeWtpMqttKey(rawKey);
       if (!VALID_WTP_KEYS.includes(rawKey) && !VALID_WTP_KEYS.includes(mqttKey)) continue;
       const sensor = WTP_SENSORS.find(s => s.mqttKey === mqttKey || s.mqttKey === rawKey);
-      if (!sensor || rawVal === null || rawVal === undefined) continue;
+      if (!sensor) continue;
+      if (rawVal === null || rawVal === undefined) {
+        corruptTags.push(sensor.id);
+        continue;
+      }
       const numeric = typeof rawVal === 'string' ? parseFloat(rawVal) : rawVal;
-      if (!Number.isFinite(numeric)) continue;
+      if (!Number.isFinite(numeric) || isCorruptNumericValue(sensor, numeric)) {
+        corruptTags.push(sensor.id);
+        continue;
+      }
       const rounded =
         sensor.instrumentType === 'flow' || sensor.instrumentType === 'turbidity'
           ? Math.round(numeric * 10) / 10
@@ -623,6 +646,8 @@ describe('WTP / OHT RTU mapping, fault log deduplication, and trend null filteri
             : Math.round(numeric * 100) / 100;
       updates.set(sensor.id, rounded);
     }
+
+    assert.deepEqual(corruptTags, []);
 
     const baseTags: TagData[] = WTP_SENSORS.map(s => makeTag({
       id: s.id,
@@ -646,9 +671,10 @@ describe('WTP / OHT RTU mapping, fault log deduplication, and trend null filteri
     const updatedTags = applyTagUpdates(baseTags, updates, packetTime, 'Orbit/BICHIYA/WTP/0000000001');
     const byId = new Map(updatedTags.map(t => [t.id, t]));
 
-    // LT_level_per1 has err:"2" -> remains un-updated / no-data; cwr_lvl_mtr is intentionally ignored
-    assert.equal(byId.get('WTP-LT-CW')?.status, 'unknown');
-    assert.equal(getTagConnection(byId.get('WTP-LT-CW'), packetTime.getTime() + 1000), 'no-data');
+    // cwr_lvl_mtr "3" (4m full scale) -> 75% on WTP-LT-CW with no null fault
+    assert.equal(byId.get('WTP-LT-CW')?.value, 75);
+    assert.equal(byId.get('WTP-LT-CW')?.status, 'connected');
+    assert.equal(getTagConnection(byId.get('WTP-LT-CW'), packetTime.getTime() + 1000), 'connected');
 
     assert.equal(byId.get('WTP-Flow-IN')?.value, 68.2);
     assert.equal(byId.get('WTP-Totalizer')?.value, 196608);
@@ -662,6 +688,44 @@ describe('WTP / OHT RTU mapping, fault log deduplication, and trend null filteri
     assert.equal(getTagConnection(byId.get('WTP-PH'), packetTime.getTime() + 1000), 'connected');
     assert.equal(getTagConnection(byId.get('WTP-CL'), packetTime.getTime() + 1000), 'inactive');
     assert.equal(getTagConnection(byId.get('WTP-TA'), packetTime.getTime() + 1000), 'inactive');
+  });
+
+  it('prefers valid LT_level_per1 over cwr_lvl_mtr and rejects corrupt cwr_lvl_mtr bounds', () => {
+    const cwrSensor = WTP_SENSORS.find(s => s.id === 'WTP-LT-CW')!;
+    const primaryCheck = (v: number) => isCorruptNumericValue(cwrSensor, v);
+
+    // Primary wins when valid alongside cwr_lvl_mtr (no collision drop)
+    assert.deepEqual(
+      resolveWtpCwrLevelPct({ LT_level_per1: '62', cwr_lvl_mtr: '2.49445' }, primaryCheck),
+      { hasInput: true, value: 62, source: 'primary' }
+    );
+
+    // Linear 4m conversion exact rounding (2.49445 / 4 * 100 = 62.36125 -> 62.4)
+    assert.equal(convertWtpCwrMetersToPct('2.49445'), 62.4);
+    assert.equal(convertWtpCwrMetersToPct('4'), 100);
+    assert.equal(convertWtpCwrMetersToPct('0'), 0);
+
+    // Corrupt cwr_lvl_mtr (< -0.5 or > 6.0) with faulted LT_level_per1 emits null fault
+    assert.deepEqual(
+      resolveWtpCwrLevelPct({ LT_level_per1: null, cwr_lvl_mtr: '9' }, primaryCheck),
+      { hasInput: true, value: null, source: 'meter_fallback' }
+    );
+    assert.deepEqual(
+      resolveWtpCwrLevelPct({ LT_level_per1: null, cwr_lvl_mtr: '-1' }, primaryCheck),
+      { hasInput: true, value: null, source: 'meter_fallback' }
+    );
+  });
+
+  it('allows 32767 and 65535 on totalizer sensors while still rejecting them on non-totalizers and enforcing > 2*max', () => {
+    const oht1Totalizer = ALL_OHT_SENSORS.find(s => s.id === 'OHT1-Totalizer')!;
+    const oht1Lt = ALL_OHT_SENSORS.find(s => s.id === 'OHT1-LT')!;
+
+    assert.equal(isCorruptNumericValue(oht1Totalizer, 32767), false);
+    assert.equal(isCorruptNumericValue(oht1Totalizer, 65535), false);
+    assert.equal(isCorruptNumericValue(oht1Totalizer, 3027160), true); // > sensor.max * 2.0 (1999998)
+
+    assert.equal(isCorruptNumericValue(oht1Lt, 32767), true);
+    assert.equal(isCorruptNumericValue(oht1Lt, 65535), true);
   });
 
   it('maps OHT-1, OHT-2, and OHT-3 RTU formats cleanly without cross-key collisions', () => {

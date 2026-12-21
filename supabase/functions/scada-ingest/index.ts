@@ -1,6 +1,11 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import mqtt from "mqtt";
-import { fingerprintProcessValues, MAX_MQTT_PACKET_LENGTH, parseMqttReadings } from "../_shared/alertMqtt.ts";
+import {
+  type FallbackTagRule,
+  fingerprintProcessValues,
+  MAX_MQTT_PACKET_LENGTH,
+  parseMqttReadings,
+} from "../_shared/alertMqtt.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -137,6 +142,7 @@ const INTAKE_ALIASES: ReadonlyArray<[string, string]> = [
 ];
 
 const WTP_ALIASES: ReadonlyArray<[string, string]> = [
+  ["LT_LEVEL_PER", "WTP-LT-CW"],
   ["LT_LEVEL_PER1", "WTP-LT-CW"],
   ["FLOW_RATE1", "WTP-Flow-IN"],
   ["TOTALIZER1", "WTP-Totalizer"],
@@ -152,6 +158,22 @@ const WTP_ALIASES: ReadonlyArray<[string, string]> = [
   ["CW_CL", "WTP-CL"],
   ["CW_TR", "WTP-TA"],
 ];
+
+export function convertCwrMetersToPercent(mtr: number): number | null {
+  if (!Number.isFinite(mtr) || mtr < -0.5 || mtr > 6.0) return null;
+  return Math.round(Math.min(100, Math.max(0, (mtr / 4) * 100)) * 10) / 10;
+}
+
+const WTP_FALLBACKS: ReadonlyMap<string, FallbackTagRule> = new Map([
+  [
+    "CWR_LVL_MTR",
+    {
+      targetTag: "WTP-LT-CW",
+      transform: convertCwrMetersToPercent,
+      tokenPrefix: "mtr:",
+    },
+  ],
+]);
 
 const DERIVED_PUMPS = new Set(["INT-Pump1", "INT-Pump2", "WTP-Pump1", "WTP-Pump2"]);
 const MAX_PUMP_DELTA_SECONDS = 900;
@@ -216,6 +238,7 @@ function readEngineeringValues(
     normalizeKey,
     extraAliases?.size ? new Set(extraAliases.values()) : undefined,
     rawTokens,
+    target.section === "wtp" ? WTP_FALLBACKS : undefined,
   );
 }
 
@@ -308,8 +331,8 @@ async function collectSnapshot(cfg: MqttConfig | null): Promise<Capture> {
         error: err,
       });
     };
-    // Hard timeout: 42 seconds — allows capturing 30-40s delayed cellular RTU packets
-    const timer = setTimeout(() => finish(), 42_000);
+    // Hard timeout: 90 seconds — allows capturing delayed cellular RTU packets across all 5 topics
+    const timer = setTimeout(() => finish(), 90_000);
 
     client.on("connect", () => {
       client.subscribe(topics, { qos: 0 }, (err, grants) => {

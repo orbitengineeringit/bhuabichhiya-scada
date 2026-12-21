@@ -12,18 +12,18 @@ import type { TagData } from '@/contexts/ScadaContext';
  */
 export type ConnectionState = 'connected' | 'no-data' | 'inactive' | 'stale';
 
-export const DEFAULT_STALE_AFTER_MS = 10 * 60_000;
-export const DEFAULT_OFFLINE_AFTER_MS = 15 * 60_000;
+export const DEFAULT_STALE_AFTER_MS = 15 * 60_000;
+export const DEFAULT_OFFLINE_AFTER_MS = 45 * 60_000;
 
 export const STALE_AFTER_MS = DEFAULT_STALE_AFTER_MS;
 export const OFFLINE_AFTER_MS = DEFAULT_OFFLINE_AFTER_MS;
 
 const MIN_VALID_INTERVAL_MS = 5_000;
 const MAX_VALID_INTERVAL_MS = 15 * 60_000;
-const MIN_ADAPTIVE_STALE_MS = 180_000;
-const MAX_ADAPTIVE_STALE_MS = 10 * 60_000;
-const MIN_ADAPTIVE_OFFLINE_MS = 360_000;
-const MAX_ADAPTIVE_OFFLINE_MS = 15 * 60_000;
+const MIN_ADAPTIVE_STALE_MS = 5 * 60_000;
+const MAX_ADAPTIVE_STALE_MS = 15 * 60_000;
+const MIN_ADAPTIVE_OFFLINE_MS = 15 * 60_000;
+const MAX_ADAPTIVE_OFFLINE_MS = 45 * 60_000;
 const MAX_INTERVAL_SAMPLES = 6;
 const CONSERVATIVE_WINDOW_SIZE = 4;
 
@@ -145,12 +145,12 @@ export const getStationThresholds = (stationKey: string): ConnectionThresholds =
   const recent = state.intervals.slice(-CONSERVATIVE_WINDOW_SIZE);
   const observedIntervalMs = Math.max(...recent);
   const staleAfterMs = clamp(
-    Math.max(MIN_ADAPTIVE_STALE_MS, observedIntervalMs * 3 + 30_000),
+    Math.max(MIN_ADAPTIVE_STALE_MS, observedIntervalMs * 4 + 60_000),
     MIN_ADAPTIVE_STALE_MS,
     MAX_ADAPTIVE_STALE_MS
   );
   const offlineAfterMs = clamp(
-    Math.max(MIN_ADAPTIVE_OFFLINE_MS, observedIntervalMs * 6 + 60_000),
+    Math.max(MIN_ADAPTIVE_OFFLINE_MS, observedIntervalMs * 10 + 120_000),
     MIN_ADAPTIVE_OFFLINE_MS,
     MAX_ADAPTIVE_OFFLINE_MS
   );

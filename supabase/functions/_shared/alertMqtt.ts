@@ -3,6 +3,12 @@ const DECIMAL = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 const INVALID_READING = /^[+-]?(?:NaN|Infinity)$/i;
 type JsonSources = WeakMap<object, Map<string, string>>;
 
+export type FallbackTagRule = {
+  targetTag: string;
+  transform: (value: number) => number | null;
+  tokenPrefix?: string;
+};
+
 function parseUniqueJson(input: string, sources?: JsonSources): unknown {
   if (input.length > MAX_MQTT_PACKET_LENGTH) return undefined;
   try {
@@ -97,6 +103,7 @@ export function parseMqttReadings(
   normalizeKey: (key: string) => string = (key) => key,
   digitalTags: ReadonlySet<string> = new Set(),
   rawTokens?: Map<string, string>,
+  fallbacks?: ReadonlyMap<string, FallbackTagRule>,
 ): Record<string, number | null> {
   const sources: JsonSources | undefined = rawTokens
     ? new WeakMap()
@@ -104,12 +111,18 @@ export function parseMqttReadings(
   const parsed = parsePacket(payload, sources);
   const readings: Record<string, number | null> = Object.create(null);
   const seen = new Set<string>();
+  const dropped = new Set<string>();
+  const fallbackCandidates = new Map<
+    string,
+    { rule: FallbackTagRule; value: number | null; token?: string; duplicate: boolean }
+  >();
 
   function claimUniqueTag(key: unknown): string | undefined {
     if (typeof key !== "string" || !key.trim()) return undefined;
     const tag = aliases.get(normalizeKey(key));
     if (!tag) return undefined;
     if (seen.has(tag)) {
+      dropped.add(tag);
       delete readings[tag];
       rawTokens?.delete(tag);
       return undefined;
@@ -123,6 +136,36 @@ export function parseMqttReadings(
     holder: Record<string, unknown>,
     property: string,
   ) {
+    if (typeof key === "string" && key.trim() && fallbacks) {
+      const rule = fallbacks.get(normalizeKey(key));
+      if (rule) {
+        const existing = fallbackCandidates.get(rule.targetTag);
+        if (existing) {
+          existing.duplicate = true;
+          return;
+        }
+        const rawValue = holder[property];
+        const wrapped = object(rawValue);
+        const value = measurement(
+          wrapped ? wrapped.value : rawValue,
+          digitalTags.has(rule.targetTag),
+        );
+        if (value === undefined) return;
+        const transformed = value === null ? null : rule.transform(value);
+        const token = sources?.get(wrapped ?? holder)?.get(
+          wrapped ? "value" : property,
+        );
+        fallbackCandidates.set(rule.targetTag, {
+          rule,
+          value: transformed,
+          token: token !== undefined && transformed !== null
+            ? `${rule.tokenPrefix ?? ""}${token}`
+            : undefined,
+          duplicate: false,
+        });
+        return;
+      }
+    }
     const tag = claimUniqueTag(key);
     if (!tag) return;
     const rawValue = holder[property];
@@ -150,6 +193,15 @@ export function parseMqttReadings(
       String(err).trim() !== "" &&
       String(err).trim() !== "0"
     ) {
+      if (typeof entry.name === "string" && entry.name.trim() && fallbacks) {
+        const rule = fallbacks.get(normalizeKey(entry.name));
+        if (rule) {
+          const existing = fallbackCandidates.get(rule.targetTag);
+          if (existing) existing.duplicate = true;
+          else fallbackCandidates.set(rule.targetTag, { rule, value: null, duplicate: false });
+          return;
+        }
+      }
       const tag = claimUniqueTag(entry.name);
       if (!tag) return;
       readings[tag] = null;
@@ -213,6 +265,21 @@ export function parseMqttReadings(
   } else {
     const fields = object(parsed);
     if (fields) addEnvelope(fields);
+  }
+
+  for (const [tag, candidate] of fallbackCandidates) {
+    if (dropped.has(tag) || candidate.duplicate) continue;
+    const primary = readings[tag];
+    const primaryHealthy = Object.hasOwn(readings, tag) && primary !== null && Number.isFinite(primary);
+    if (primaryHealthy) continue;
+    if (candidate.value !== null) {
+      readings[tag] = candidate.value;
+      if (candidate.token !== undefined) rawTokens?.set(tag, candidate.token);
+      else rawTokens?.delete(tag);
+    } else if (!Object.hasOwn(readings, tag)) {
+      readings[tag] = null;
+      rawTokens?.delete(tag);
+    }
   }
 
   return readings;
