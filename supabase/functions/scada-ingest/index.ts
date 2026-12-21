@@ -177,6 +177,25 @@ const WTP_FALLBACKS: ReadonlyMap<string, FallbackTagRule> = new Map([
 
 const DERIVED_PUMPS = new Set(["INT-Pump1", "INT-Pump2", "WTP-Pump1", "WTP-Pump2"]);
 const MAX_PUMP_DELTA_SECONDS = 900;
+const HISTORIAN_THROTTLE_MS = 270_000;
+
+export function stationKeyForHistorian(section: string, tagId: string): string {
+  if (section === "oht") {
+    const match = /^OHT([123])-/i.exec(tagId);
+    if (match) return `oht-${match[1]}`;
+  }
+  return section;
+}
+
+export function shouldWriteStationHistorian(
+  latestSavedMsByStation: ReadonlyMap<string, number>,
+  stationKey: string,
+  nowMs: number,
+  throttleMs = HISTORIAN_THROTTLE_MS,
+): boolean {
+  const lastSavedMs = latestSavedMsByStation.get(stationKey);
+  return lastSavedMs === undefined || nowMs - lastSavedMs >= throttleMs;
+}
 
 function getDefaultSetpoints(sensor: Sensor): { high: number | null; low: number | null } {
   switch (sensor.instrumentType) {
@@ -331,8 +350,8 @@ async function collectSnapshot(cfg: MqttConfig | null): Promise<Capture> {
         error: err,
       });
     };
-    // Hard timeout: 90 seconds — allows capturing delayed cellular RTU packets across all 5 topics
-    const timer = setTimeout(() => finish(), 90_000);
+    // Hard timeout: 95 seconds — ~80% duty cycle inside */2 cron while fitting comfortably under 112s pg_net timeout
+    const timer = setTimeout(() => finish(), 95_000);
 
     client.on("connect", () => {
       client.subscribe(topics, { qos: 0 }, (err, grants) => {
@@ -562,7 +581,36 @@ Deno.serve(async (req) => {
     if (cfgErr) throw new Error(`tag_config lookup failed: ${cfgErr.message}`);
     const configMap = new Map((configs || []).map((r) => [`${r.section}-${r.tag_id}`, r.id]));
 
-    const logs = Array.from(byTag.values())
+    const nowMs = Date.now();
+    const throttleCutoffIso = new Date(nowMs - HISTORIAN_THROTTLE_MS).toISOString();
+    const { data: recentBackendRows, error: recentErr } = await supabase
+      .from("historian_logs")
+      .select("section,tag_id,timestamp")
+      .eq("source", "backend:5min")
+      .gte("timestamp", throttleCutoffIso)
+      .order("timestamp", { ascending: false });
+    if (recentErr) throw new Error(`historian throttle lookup failed: ${recentErr.message}`);
+
+    const latestSavedMsByStation = new Map<string, number>();
+    for (const row of recentBackendRows ?? []) {
+      const stationKey = stationKeyForHistorian(String(row.section), String(row.tag_id));
+      const tsMs = Date.parse(String(row.timestamp));
+      if (!Number.isFinite(tsMs)) continue;
+      const prev = latestSavedMsByStation.get(stationKey);
+      if (prev === undefined || tsMs > prev) latestSavedMsByStation.set(stationKey, tsMs);
+    }
+
+    const capturedStations = new Set<string>();
+    const throttledStations = new Set<string>();
+    const unthrottledEntries = Array.from(byTag.values()).filter(({ sensor }) => {
+      const stationKey = stationKeyForHistorian(sensor.section, sensor.id);
+      capturedStations.add(stationKey);
+      const allowed = shouldWriteStationHistorian(latestSavedMsByStation, stationKey, nowMs);
+      if (!allowed) throttledStations.add(stationKey);
+      return allowed;
+    });
+
+    const logs = unthrottledEntries
       .filter(({ sensor }) => configMap.has(`${sensor.section}-${sensor.id}`))
       .map(({ sensor, value, at }) => ({
         tag_config_id: configMap.get(`${sensor.section}-${sensor.id}`),
@@ -584,7 +632,7 @@ Deno.serve(async (req) => {
     const alarmsToInsert = [];
     const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
 
-    for (const entry of Array.from(byTag.values())) {
+    for (const entry of unthrottledEntries) {
       const { sensor, value } = entry;
       // Threshold alarms are checked for analog instruments only
       if (sensor.instrumentType === "pump" || sensor.instrumentType === "totalizer") continue;
@@ -650,17 +698,20 @@ Deno.serve(async (req) => {
 
     await updatePumpAnalytics(supabase, byTag);
 
-    const { error: refreshErr } = await supabase.rpc("refresh_consumption_from_historian", {
-      _from: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
-      _to: new Date().toISOString(),
-    });
-    if (refreshErr) {
-      console.error("Failed to refresh consumption_data:", refreshErr.message);
+    if (logs.length > 0) {
+      const { error: refreshErr } = await supabase.rpc("refresh_consumption_from_historian", {
+        _from: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+        _to: new Date().toISOString(),
+      });
+      if (refreshErr) {
+        console.error("Failed to refresh consumption_data:", refreshErr.message);
+      }
     }
 
     return new Response(JSON.stringify({
       success: true,
       saved_count: logs.length,
+      skipped_throttled_stations: throttledStations.size,
       received_topics: capture.seenTopics.size,
       duration_ms: Date.now() - started,
     }), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });

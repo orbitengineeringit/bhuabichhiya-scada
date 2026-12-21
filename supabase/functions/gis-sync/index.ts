@@ -5,6 +5,7 @@ import {
   buildGarudPayload,
   collectFreshReadings,
   MAX_READING_AGE_MS,
+  shouldRetryIncompleteSync,
   TAG,
   type FreshReading,
   type HistorianRow,
@@ -87,6 +88,15 @@ Deno.serve(async (req) => {
     }
   }
 
+  let mode: string | undefined;
+  try {
+    const rawBody = await req.text();
+    if (rawBody) {
+      const parsed = JSON.parse(rawBody);
+      if (parsed && typeof parsed.mode === "string") mode = parsed.mode;
+    }
+  } catch { /* ignore empty or non-JSON bodies */ }
+
   let endpoint = "";
   let requestPayload: Record<string, unknown> | null = null;
   let sanitisedPayload: Record<string, unknown> | null = null;
@@ -98,6 +108,37 @@ Deno.serve(async (req) => {
   let errorMessage: string | null = null;
 
   try {
+    const now = new Date();
+    const nowMs = now.getTime();
+    let prevSuccessLog: { triggered_at: string; live_stations: StationLiveness | null } | null = null;
+
+    if (mode === "retry_if_incomplete") {
+      const hourStart = new Date(now);
+      hourStart.setUTCMinutes(0, 0, 0);
+      const { data: prevLog, error: prevErr } = await supabase
+        .from("gis_sync_logs")
+        .select("triggered_at, live_stations")
+        .eq("success", true)
+        .gte("triggered_at", hourStart.toISOString())
+        .order("triggered_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (prevErr) throw new Error(`gis_sync_logs lookup: ${prevErr.message}`);
+
+      if (prevLog?.live_stations) {
+        const prevLive = prevLog.live_stations as StationLiveness;
+        const allPrevLive = prevLive.intake && prevLive.wtp && prevLive.oht1 && prevLive.oht2 && prevLive.oht3;
+        if (allPrevLive) {
+          return new Response(JSON.stringify({
+            success: true,
+            skipped: true,
+            reason: "already_complete_this_hour",
+          }), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+        }
+        prevSuccessLog = { triggered_at: prevLog.triggered_at as string, live_stations: prevLive };
+      }
+    }
+
     // 1) Load GIS config
     const { data: cfg, error: cfgErr } = await supabase
       .from("gis_config").select("*")
@@ -105,14 +146,12 @@ Deno.serve(async (req) => {
     if (cfgErr || !cfg) throw new Error(cfgErr?.message || "gis_config row missing");
     endpoint = cfg.base_url;
 
-    // 2) Collect every needed tag id and fetch fresh readings within the 15-minute window
+    // 2) Collect every needed tag id and fetch fresh readings within the 60-minute window
     const intakeIds = Object.values(TAG.intake);
     const wtpIds = Object.values(TAG.wtp);
     const ohtIds = [1, 2, 3].flatMap((n) => Object.values(TAG.oht(n)));
     const allIds = [...intakeIds, ...wtpIds, ...ohtIds];
 
-    const now = new Date();
-    const nowMs = now.getTime();
     const cutoffIso = new Date(nowMs - MAX_READING_AGE_MS).toISOString();
 
     const latest = new Map<string, FreshReading>();
@@ -148,12 +187,26 @@ Deno.serve(async (req) => {
     liveStations = built.liveStations;
     requestPayload = built.payload;
 
+    if (mode === "retry_if_incomplete" && prevSuccessLog?.live_stations) {
+      const lastSyncMs = Date.parse(prevSuccessLog.triggered_at);
+      if (
+        Number.isFinite(lastSyncMs) &&
+        !shouldRetryIncompleteSync(prevSuccessLog.live_stations, liveStations, lastSyncMs, latest)
+      ) {
+        return new Response(JSON.stringify({
+          success: true,
+          skipped: true,
+          reason: "no_new_station_data",
+        }), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      }
+    }
+
     if (!requestPayload) {
       skipped = true;
       success = true;
       responseStatus = null;
       responseBody = "skipped: all stations offline";
-      errorMessage = "Skipped Garud sync: all stations offline (no fresh readings within 15 min)";
+      errorMessage = "Skipped Garud sync: all stations offline (no fresh readings within 60 min)";
     } else {
       // 4) POST to government endpoint with 20s timeout
       const resp = await fetch(endpoint, {
@@ -184,6 +237,7 @@ Deno.serve(async (req) => {
     const { error: logErr } = await supabase.from("gis_sync_logs").insert({
       endpoint, request_payload: sanitisedPayload, response_status: responseStatus,
       response_body: responseBody, success, error_message: errorMessage, duration_ms: duration,
+      live_stations: liveStations,
     });
     if (logErr) console.error("gis_sync_logs insert failed:", logErr.message);
   } catch (err) {

@@ -1,4 +1,4 @@
-export const MAX_READING_AGE_MS = 15 * 60 * 1000;
+export const MAX_READING_AGE_MS = 60 * 60 * 1000;
 
 // MQTT tag-id mapping per request
 export const TAG = {
@@ -112,10 +112,63 @@ export function getStationLiveness(
 }
 
 /**
+ * Returns the newest actual reading timestamp (formatted in IST) among a station's
+ * fresh tags, falling back to `fallbackDate` only when that station has no fresh readings.
+ */
+export function latestStationTimestamp(
+  latest: Map<string, Pick<FreshReading, "value" | "timestamp">>,
+  tagIds: string[],
+  fallbackDate: Date,
+): string {
+  let newestMs = -Infinity;
+  let newestTs: string | null = null;
+  for (const id of tagIds) {
+    const reading = latest.get(id);
+    if (!reading) continue;
+    const tsMs = Date.parse(reading.timestamp);
+    if (Number.isFinite(tsMs) && tsMs > newestMs) {
+      newestMs = tsMs;
+      newestTs = reading.timestamp;
+    }
+  }
+  return toIstString(newestTs ?? fallbackDate);
+}
+
+/**
+ * Returns true only if `prevLiveStations` had at least one offline station (`false`)
+ * AND at least one of those previously-offline stations now has a fresh reading newer
+ * than `lastSyncMs`.
+ */
+export function shouldRetryIncompleteSync(
+  prevLiveStations: StationLiveness,
+  currentLiveStations: StationLiveness,
+  lastSyncMs: number,
+  latestByTag: Map<string, Pick<FreshReading, "tsMs">>,
+): boolean {
+  const stationTagGroups: Array<[keyof StationLiveness, string[]]> = [
+    ["intake", Object.values(TAG.intake)],
+    ["wtp", Object.values(TAG.wtp)],
+    ["oht1", Object.values(TAG.oht(1))],
+    ["oht2", Object.values(TAG.oht(2))],
+    ["oht3", Object.values(TAG.oht(3))],
+  ];
+  const anyPrevOffline = stationTagGroups.some(([key]) => !prevLiveStations[key]);
+  if (!anyPrevOffline) return false;
+
+  return stationTagGroups.some(([key, tagIds]) => {
+    if (prevLiveStations[key] || !currentLiveStations[key]) return false;
+    return tagIds.some((id) => {
+      const reading = latestByTag.get(id);
+      return reading !== undefined && reading.tsMs > lastSyncMs;
+    });
+  });
+}
+
+/**
  * Builds the Garud payload using the required full DTO structure (`intake`,
  * `intakePumps`, `wtpUnits[0].wtp`, `wtpUnits[0].ohts` for OHT 1..3):
- *  - Live stations (within freshness window) carry fresh values.
- *  - Offline stations send 0 (per MPGARUD API contract & team confirmation).
+ *  - Live stations (within freshness window) carry fresh values and their genuine newest timestamp.
+ *  - Offline stations send 0 (per MPGARUD API contract & team confirmation) with `nowDate`.
  *  - Returns payload: null when all 5 stations are offline so the POST is skipped.
  */
 export function buildGarudPayload(
@@ -137,7 +190,12 @@ export function buildGarudPayload(
 
   const sv = (stationLive: boolean, id: string) =>
     stationLive ? latest.get(id)?.value : undefined;
-  const nowIst = toIstString(nowDate);
+  const intakeRecordTime = liveStations.intake
+    ? latestStationTimestamp(latest, Object.values(TAG.intake), nowDate)
+    : toIstString(nowDate);
+  const wtpRecordTime = liveStations.wtp
+    ? latestStationTimestamp(latest, Object.values(TAG.wtp), nowDate)
+    : toIstString(nowDate);
 
   const payload: Record<string, unknown> = {
     auth: { token: cfg.api_token, vendorKey: cfg.vendor_key },
@@ -149,7 +207,7 @@ export function buildGarudPayload(
       powerFactor_Live_watt: 0,
       headerDesignPressure: 3.0,
       headerActualPressure: num(sv(liveStations.intake, TAG.intake.pt)),
-      recordDateTime: nowIst,
+      recordDateTime: intakeRecordTime,
     },
     intakePumps: [
       {
@@ -175,20 +233,23 @@ export function buildGarudPayload(
           treatedTurbidity: num(sv(liveStations.wtp, TAG.wtp.trTr)),
           headerDesignPressure: 4.0,
           headerActualPressure: num(sv(liveStations.wtp, TAG.wtp.header)),
-          recordDateTime: nowIst,
+          recordDateTime: wtpRecordTime,
         },
         pumps: [],
         ohts: ([1, 2, 3] as const).map((n) => {
           const isOhtLive = liveStations[`oht${n}` as keyof StationLiveness];
           const t = TAG.oht(n);
           const id = cfg[`oht${n}_device_id`];
+          const ohtRecordTime = isOhtLive
+            ? latestStationTimestamp(latest, Object.values(t), nowDate)
+            : toIstString(nowDate);
           return {
             ohT_Device_id: id,
             inletFlow_mld: mld(sv(isOhtLive, t.flow)),
             waterLevel_mld: num(sv(isOhtLive, t.lt)),
             residualChlorine: 0,
             inletPressure: num(sv(isOhtLive, t.pt)),
-            recordDateTime: nowIst,
+            recordDateTime: ohtRecordTime,
           };
         }),
       },
