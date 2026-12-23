@@ -1,20 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import { useScada } from '@/contexts/ScadaContext';
-import SensorStatusStrip from './SensorStatusStrip';
-import { getTagConnection, useTagConnection } from '@/hooks/useTagConnection';
-import { resolveCombinedPtState } from './tagFreshness';
 
 /**
  * Intake Well - Process Simulation View
  */
 const IntakeProcessSimulation: React.FC = () => {
   const { intakeTags } = useScada();
-  const [, setTick] = useState(0);
-
-  useEffect(() => {
-    const id = setInterval(() => setTick(t => (t + 1) % 1_000_000), 1000);
-    return () => clearInterval(id);
-  }, []);
 
   const findTag = (id: string) => intakeTags.find(t => t.id === id);
 
@@ -26,52 +17,33 @@ const IntakeProcessSimulation: React.FC = () => {
   const totalizerTag = findTag('INT-Totalizer');
   const kwTag = findTag('INT-KW');
 
-  const pt1Conn = getTagConnection(pt1Tag);
-  const pt2Conn = getTagConnection(pt2Tag);
-  const combinedPtConn = getTagConnection(combinedPtTag);
-  const ltConn = getTagConnection(ltTag);
-  const flowConn = getTagConnection(flowTag);
-  const totConn = getTagConnection(totalizerTag);
+  const pt1Val = pt1Tag?.value ?? 0;
+  const pt2Val = pt2Tag?.value ?? 0;
+  const pump1Running = pt1Val > 1.5;
+  const pump2Running = pt2Val > 1.5;
 
-  const pt1Live = pt1Conn !== 'no-data';
-  const pt2Live = pt2Conn !== 'no-data';
-  const ltLive = ltConn !== 'no-data';
-  const flowLive = flowConn !== 'no-data';
-  const totLive = totConn !== 'no-data';
+  const ltVal = ltTag?.value ?? 0;
+  const flowVal = flowTag?.value ?? 0;
+  const totalizerVal = totalizerTag?.value ?? 0;
 
-  const pt1Stale = pt1Conn === 'stale';
-  const pt2Stale = pt2Conn === 'stale';
-  const ltStale = ltConn === 'stale';
-  const flowStale = flowConn === 'stale';
-  const totStale = totConn === 'stale';
-
-  const ltVal = ltLive ? (ltTag?.value ?? 0) : 0;
-  const flowVal = flowLive ? (flowTag?.value ?? 0) : 0;
-  const totalizerVal = totLive ? (totalizerTag?.value ?? 0) : 0;
-
-  const kwConnection = useTagConnection(kwTag);
   const kwInstalled = !kwTag?.notInstalled;
-  const kwLive = kwInstalled && kwConnection !== 'no-data';
-  const kwVal = kwLive ? (kwTag?.value ?? 0) : 0;
+  const kwVal = kwTag?.value ?? 0;
 
-  const combinedResolution = useMemo(
-    () => resolveCombinedPtState(combinedPtTag, pt1Tag, pt2Tag, combinedPtConn, pt1Conn, pt2Conn),
-    [combinedPtTag, pt1Tag, pt2Tag, combinedPtConn, pt1Conn, pt2Conn]
-  );
-  const {
-    combinedPtValue: combinedPt,
-    pt1Val,
-    pt2Val,
-    pump1Running,
-    pump2Running,
-    isLive: combinedPtLive,
-    isStale: combinedPtStale,
-  } = combinedResolution;
+  const combinedPt = useMemo(() => {
+    if (combinedPtTag?.lastDataTime) return combinedPtTag.value ?? 0;
+    if (pump1Running && pump2Running) return (pt1Val + pt2Val) / 2;
+    if (pump1Running) return pt1Val;
+    if (pump2Running) return pt2Val;
+    if (pt1Tag?.lastDataTime && pt2Tag?.lastDataTime) return (pt1Val + pt2Val) / 2;
+    if (pt1Tag?.lastDataTime) return pt1Val;
+    if (pt2Tag?.lastDataTime) return pt2Val;
+    return combinedPtTag?.value ?? 0;
+  }, [combinedPtTag, pt1Tag, pt2Tag, pt1Val, pt2Val, pump1Running, pump2Running]);
 
   const levelMin = ltTag?.min ?? 0;
   const levelMax = ltTag?.max ?? 100;
   const levelSpan = levelMax - levelMin > 0 ? levelMax - levelMin : 100;
-  const levelPercent = ltLive && ltTag
+  const levelPercent = ltTag
     ? Math.min(100, Math.max(0, ((ltVal - levelMin) / levelSpan) * 100))
     : 0;
 
@@ -118,9 +90,9 @@ const IntakeProcessSimulation: React.FC = () => {
   const renderGauge = (
     gcx: number, gcy: number, value: number,
     min: number, max: number, unit: string,
-    label: string, gr: number = gaugeR, isLive: boolean = true, isStale: boolean = false
+    label: string, gr: number = gaugeR
   ) => {
-    const pct = isLive ? Math.min(100, Math.max(0, ((value - min) / (max - min)) * 100)) : 0;
+    const pct = Math.min(100, Math.max(0, ((value - min) / (max - min)) * 100));
     const nAngle = -135 + (pct / 100) * 270;
     const nLen = gr - 16;
     const uid = label.replace(/\s/g, '');
@@ -171,7 +143,7 @@ const IntakeProcessSimulation: React.FC = () => {
         <path d={arc(-135 + 270 * 0.85, 135, arcR)} fill="none" stroke="hsl(var(--destructive) / 0.45)" strokeWidth={arcStroke} strokeLinecap="round" />
 
         {/* Active value arc */}
-        {isLive && pct > 2 && (
+        {pct > 2 && (
           <path d={arc(-135, -135 + 270 * (pct / 100), arcR)} fill="none"
             stroke={getCol()} strokeWidth={activeStroke} strokeLinecap="round" filter={`url(#gg-${uid})`} />
         )}
@@ -202,11 +174,11 @@ const IntakeProcessSimulation: React.FC = () => {
 
         {/* Center hub */}
         <circle cx={gcx} cy={gcy} r={Math.max(7, gr * 0.16)} fill={`url(#hub-${uid})`} />
-        <circle cx={gcx} cy={gcy} r={Math.max(4, gr * 0.08)} fill={isLive ? getCol() : 'hsl(var(--muted-foreground))'} opacity={0.9} />
+        <circle cx={gcx} cy={gcy} r={Math.max(4, gr * 0.08)} fill={getCol()} opacity={0.9} />
 
         {/* Needle */}
         <line x1={0} y1={0} x2={0} y2={-nLen}
-          stroke={isLive ? getCol() : 'hsl(var(--muted-foreground))'} strokeWidth={3} strokeLinecap="round"
+          stroke={getCol()} strokeWidth={3} strokeLinecap="round"
           style={{
             transform: `translate(${gcx}px, ${gcy}px) rotate(${nAngle}deg)`,
             transition: 'transform 1s cubic-bezier(0.4, 0, 0.2, 1)',
@@ -214,7 +186,7 @@ const IntakeProcessSimulation: React.FC = () => {
           }}
         />
 
-        {isLive && pct > 1 && (
+        {pct > 1 && (
           <circle r={4.5} fill={getCol()} opacity={0.6}
             style={{
               transform: `translate(${gcx}px, ${gcy}px) rotate(${nAngle}deg) translateY(${-nLen}px)`,
@@ -231,17 +203,11 @@ const IntakeProcessSimulation: React.FC = () => {
 
         {/* Value box BELOW gauge */}
         <rect x={gcx - 36} y={gcy + gr + 12} width={72} height={28} rx={5}
-          fill="hsl(var(--card))" stroke={isLive && isStale ? '#f59e0b' : 'hsl(var(--border))'} strokeWidth={isLive && isStale ? '1.5' : '1'} />
-        <text x={gcx} y={gcy + gr + 31} textAnchor="middle" fill={!isLive ? 'hsl(var(--destructive))' : isStale ? '#f59e0b' : 'hsl(var(--foreground))'}
+          fill="hsl(var(--card))" stroke="hsl(var(--border))" strokeWidth="1" />
+        <text x={gcx} y={gcy + gr + 31} textAnchor="middle" fill="hsl(var(--foreground))"
           style={{ fontSize: '14px', fontWeight: 800, fontFamily: "ui-monospace, monospace" }}>
-          {isLive ? value.toFixed(1) : '--'} <tspan fontSize="9" fill="hsl(var(--muted-foreground))" fontWeight="600">{unit}</tspan>
+          {value.toFixed(1)} <tspan fontSize="9" fill="hsl(var(--muted-foreground))" fontWeight="600">{unit}</tspan>
         </text>
-        {isLive && isStale && (
-          <text x={gcx} y={gcy + gr + 51} textAnchor="middle" fill="#f59e0b"
-            style={{ fontSize: '9px', fontWeight: 800, letterSpacing: '0.8px' }}>
-            STALE
-          </text>
-        )}
       </g>
     );
   };
@@ -249,7 +215,7 @@ const IntakeProcessSimulation: React.FC = () => {
   // ═══════════════════════════════════════════════════════════
   // VT PUMP RENDERER
   // ═══════════════════════════════════════════════════════════
-  const renderPump = (px: number, isRunning: boolean, isLive: boolean, label: string, alignText: 'left' | 'right', isStale: boolean = false) => {
+  const renderPump = (px: number, isRunning: boolean, label: string, alignText: 'left' | 'right') => {
     const mt = motorTop;
     const ct = coupTop;
     const ch = 12;
@@ -356,9 +322,9 @@ const IntakeProcessSimulation: React.FC = () => {
           fontSize="14"
           fontWeight="900"
           letterSpacing="0.5"
-          fill={!isLive ? '#ef4444' : isStale ? '#f59e0b' : isRunning ? '#22c55e' : '#ef4444'}
+          fill={isRunning ? '#22c55e' : '#ef4444'}
         >
-          {!isLive ? 'NO SIG' : isStale ? (isRunning ? 'ON (STALE)' : 'OFF (STALE)') : isRunning ? 'ON' : 'OFF'}
+          {isRunning ? 'ON' : 'OFF'}
         </text>
 
         <rect x={px - 26} y={mt - 28} width={52} height={18} rx={4} fill="hsl(var(--card))" stroke="hsl(var(--border))" strokeWidth={1} />
@@ -369,10 +335,6 @@ const IntakeProcessSimulation: React.FC = () => {
 
   return (
     <div className="w-full premium-card rounded-xl p-3 md:p-5 animate-fade-in overflow-x-auto" style={{ WebkitOverflowScrolling: 'touch' }}>
-      <SensorStatusStrip
-        tags={intakeTags}
-        sensorIds={['INT-PT1', 'INT-PT2', 'INT-CombinedPT', 'INT-LT', 'INT-Flow', 'INT-Totalizer', 'INT-Pump1', 'INT-Pump2']}
-      />
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto" style={{ maxHeight: '88vh', minWidth: '650px' }}>
         <defs>
           <linearGradient id="p-pipe-h" x1="0" y1="0" x2="0" y2="1">
@@ -531,13 +493,13 @@ const IntakeProcessSimulation: React.FC = () => {
           <circle cx={riser2X} cy={gaugeY + gaugeR + 38} r="5" fill={pDark} />
         </g>
 
-        {renderGauge(gauge1X, gaugeY, pt1Val, 0, 10, 'Bar', 'PT 01', gaugeR, pt1Live, pt1Stale)}
-        {renderGauge(gauge2X, gaugeY, pt2Val, 0, 10, 'Bar', 'PT 02', gaugeR, pt2Live, pt2Stale)}
+        {renderGauge(gauge1X, gaugeY, pt1Val, 0, 10, 'Bar', 'PT 01', gaugeR)}
+        {renderGauge(gauge2X, gaugeY, pt2Val, 0, 10, 'Bar', 'PT 02', gaugeR)}
 
         <g>
           <line x1={sCx + 80} y1={headerY} x2={sCx + 80} y2={140 + pt03R + 38} stroke={pDark} strokeWidth="5" />
           <circle cx={sCx + 80} cy={headerY} r="5" fill={pDark} stroke={pVDark} strokeWidth="1" />
-          {renderGauge(sCx + 80, 140, combinedPt, 0, 10, 'Bar', 'PT 03', pt03R, combinedPtLive, combinedPtStale)}
+          {renderGauge(sCx + 80, 140, combinedPt, 0, 10, 'Bar', 'PT 03', pt03R)}
         </g>
 
         {/* EFM 01 */}
@@ -558,23 +520,23 @@ const IntakeProcessSimulation: React.FC = () => {
 
               <rect x={efmSensorX - 26} y={hTop + 18} width={52} height={24} rx={2} fill="hsl(var(--secondary))" stroke="hsl(var(--border))" strokeWidth="0.8" />
               <rect x={efmSensorX - 24} y={hTop + 20} width={48} height={20} rx={1} fill="hsl(142 71% 45% / 0.08)" />
-              <text x={efmSensorX} y={hTop + 34} textAnchor="middle" fill={!flowLive ? 'hsl(var(--destructive))' : flowStale ? '#f59e0b' : 'hsl(var(--foreground))'} style={{ fontSize: '13px', fontFamily: "ui-monospace, monospace", fontWeight: 800 }}>
-                {flowLive ? flowVal.toFixed(2) : '--'}
+              <text x={efmSensorX} y={hTop + 34} textAnchor="middle" fill="hsl(var(--foreground))" style={{ fontSize: '13px', fontFamily: "ui-monospace, monospace", fontWeight: 800 }}>
+                {flowVal.toFixed(2)}
               </text>
 
               <rect x={efmSensorX - nW / 2} y={hTop + 12 + hH} width={nW} height={headerY - (hTop + 12 + hH)} fill="#64748b" stroke="#475569" strokeWidth="1" />
               <rect x={efmSensorX - nW / 2 - 6} y={headerY - 5} width={nW + 12} height={8} rx={2} fill={pDark} stroke={pVDark} strokeWidth="1" />
 
               <g>
-                <rect x={efmCardX - 70} y={headerY + headerH + 24} width={140} height={46} rx={6} fill="hsl(var(--card))" stroke={flowLive && flowStale ? '#f59e0b' : 'hsl(var(--border))'} strokeWidth={flowLive && flowStale ? '1.5' : '1'} />
-                <text x={efmCardX} y={headerY + headerH + 40} textAnchor="middle" fontSize="12" fontWeight="700" fill={flowLive && flowStale ? '#f59e0b' : 'hsl(var(--muted-foreground))'}>
-                  {flowLive && flowStale ? 'Flow Rate (STALE)' : 'Flow Rate'}
+                <rect x={efmCardX - 70} y={headerY + headerH + 24} width={140} height={46} rx={6} fill="hsl(var(--card))" stroke="hsl(var(--border))" strokeWidth="1" />
+                <text x={efmCardX} y={headerY + headerH + 40} textAnchor="middle" fontSize="12" fontWeight="700" fill="hsl(var(--muted-foreground))">
+                  Flow Rate
                 </text>
-                <text x={efmCardX} y={headerY + headerH + 58} textAnchor="middle" fontSize="18" fontWeight="800" fill={!flowLive ? 'hsl(var(--destructive))' : flowStale ? '#f59e0b' : 'hsl(var(--foreground))'} fontFamily="ui-monospace, monospace">
-                  {flowLive ? flowVal.toFixed(1) : '--'}<tspan fontSize="11" fontWeight="500" fill="hsl(var(--muted-foreground))"> m³/h</tspan>
+                <text x={efmCardX} y={headerY + headerH + 58} textAnchor="middle" fontSize="18" fontWeight="800" fill="hsl(var(--foreground))" fontFamily="ui-monospace, monospace">
+                  {flowVal.toFixed(1)}<tspan fontSize="11" fontWeight="500" fill="hsl(var(--muted-foreground))"> m³/h</tspan>
                 </text>
                 <rect x={efmCardX - 60} y={headerY + headerH + 72} width={120} height={6} rx={3} fill="hsl(var(--secondary))" />
-                <rect x={efmCardX - 60} y={headerY + headerH + 72} width={flowLive ? 120 * Math.min(1, flowVal / 200) : 0} height={6} rx={3} fill="hsl(var(--primary))" className="transition-all duration-500 ease-out" />
+                <rect x={efmCardX - 60} y={headerY + headerH + 72} width={120 * Math.min(1, flowVal / 200)} height={6} rx={3} fill="hsl(var(--primary))" className="transition-all duration-500 ease-out" />
               </g>
             </g>
           );
@@ -583,21 +545,21 @@ const IntakeProcessSimulation: React.FC = () => {
         {/* TOTALIZER */}
         {(() => {
           const tx = 1240, ty = headerY + headerH + 24;
-          const digits = totLive ? Math.floor(totalizerVal).toString().padStart(8, '0').split('') : Array(8).fill('-');
-          const dec = totLive ? (totalizerVal % 1).toFixed(2).substring(2) : '--';
+          const digits = Math.floor(totalizerVal).toString().padStart(8, '0').split('');
+          const dec = (totalizerVal % 1).toFixed(2).substring(2);
           const dW = 16, dH = 26, gp = 2.5;
           const totW = 10 * dW + 9 * gp + 4 + 22;
 
           return (
             <g>
-              <text x={tx} y={ty - 10} textAnchor="middle" fontSize="13" fontWeight="800" fill={totLive && totStale ? '#f59e0b' : 'hsl(var(--foreground))'}>
-                {totLive && totStale ? 'Totalizer (STALE)' : 'Totalizer'}
+              <text x={tx} y={ty - 10} textAnchor="middle" fontSize="13" fontWeight="800" fill="hsl(var(--foreground))">
+                Totalizer
               </text>
-              <rect x={tx - totW / 2} y={ty} width={totW} height={dH + 18} rx={6} fill="hsl(var(--secondary) / 0.5)" stroke={totLive && totStale ? '#f59e0b' : 'hsl(var(--border) / 0.5)'} strokeWidth="1" />
+              <rect x={tx - totW / 2} y={ty} width={totW} height={dH + 18} rx={6} fill="hsl(var(--secondary) / 0.5)" stroke="hsl(var(--border) / 0.5)" strokeWidth="1" />
               {digits.map((d, i) => (
                 <g key={`td${i}`}>
                   <rect x={tx - totW / 2 + 12 + i * (dW + gp)} y={ty + 9} width={dW} height={dH} rx={3} fill="hsl(var(--card))" stroke="hsl(var(--border))" strokeWidth="1" style={{ filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.08))' }} />
-                  <text x={tx - totW / 2 + 12 + i * (dW + gp) + dW / 2} y={ty + 9 + dH / 2 + 5} textAnchor="middle" fill={!totLive ? 'hsl(var(--destructive))' : totStale ? '#f59e0b' : 'hsl(var(--foreground))'} style={{ fontSize: '15px', fontFamily: 'ui-monospace, monospace', fontWeight: 800 }}>{d}</text>
+                  <text x={tx - totW / 2 + 12 + i * (dW + gp) + dW / 2} y={ty + 9 + dH / 2 + 5} textAnchor="middle" fill="hsl(var(--foreground))" style={{ fontSize: '15px', fontFamily: 'ui-monospace, monospace', fontWeight: 800 }}>{d}</text>
                 </g>
               ))}
               <circle cx={tx - totW / 2 + 12 + 8 * (dW + gp) + 2} cy={ty + 9 + dH - 3} r={3} fill="hsl(var(--primary))" />
@@ -626,8 +588,8 @@ const IntakeProcessSimulation: React.FC = () => {
                 ))}
                 <rect x="16" y="16" width="58" height="24" rx="2" fill="hsl(var(--secondary))" stroke="hsl(var(--border))" strokeWidth="0.8" />
                 <rect x="18" y="18" width="54" height="20" rx="1" fill="hsl(142 71% 45% / 0.1)" />
-                <text x="45" y="32" textAnchor="middle" fill={kwLive ? 'hsl(var(--foreground))' : 'hsl(var(--muted-foreground))'} style={{ fontSize: '13px', fontFamily: "ui-monospace, monospace", fontWeight: 700 }}>
-                  {!kwInstalled ? 'N/I' : kwLive ? kwVal.toFixed(1) : '--'}
+                <text x="45" y="32" textAnchor="middle" fill={kwInstalled ? 'hsl(var(--foreground))' : 'hsl(var(--muted-foreground))'} style={{ fontSize: '13px', fontFamily: "ui-monospace, monospace", fontWeight: 700 }}>
+                  {!kwInstalled ? 'N/I' : kwVal.toFixed(1)}
                 </text>
                 <text x="45" y="23" textAnchor="middle" fill="hsl(var(--muted-foreground))" style={{ fontSize: '6px', fontFamily: "ui-monospace, monospace", fontWeight: 600 }}>
                   kW
@@ -640,7 +602,7 @@ const IntakeProcessSimulation: React.FC = () => {
                 </g>
                 <circle cx="30" cy="56" r="2" fill="hsl(var(--destructive) / 0.6)" />
                 <circle cx="38" cy="56" r="2" fill="hsl(var(--warning) / 0.6)" />
-                <circle cx="46" cy="56" r="2" fill={kwLive ? '#22c55e' : 'hsl(var(--muted))'} filter={kwLive ? 'drop-shadow(0 0 2px #22c55e)' : undefined} />
+                <circle cx="46" cy="56" r="2" fill={kwInstalled ? '#22c55e' : 'hsl(var(--muted))'} filter={kwInstalled ? 'drop-shadow(0 0 2px #22c55e)' : undefined} />
 
                 <circle cx="62" cy="56" r="6" fill="hsl(var(--muted))" stroke="hsl(var(--border))" strokeWidth="0.8" />
                 <circle cx="62" cy="56" r="2" fill="hsl(var(--muted-foreground))" />
@@ -655,50 +617,6 @@ const IntakeProcessSimulation: React.FC = () => {
                   </g>
                 ))}
               </svg>
-
-              <g transform={`translate(${ex}, ${ey + 178})`}>
-                {(() => {
-                  let fill = 'hsl(var(--destructive) / 0.15)';
-                  let stroke = 'hsl(var(--destructive))';
-                  let text = 'OFF';
-                  let pulseDur = '0.8s';
-                  let isPulse = true;
-
-                  if (!kwInstalled) {
-                    fill = 'hsl(var(--muted) / 0.5)';
-                    stroke = 'hsl(var(--muted-foreground))';
-                    text = 'N/I';
-                    isPulse = false;
-                  } else if (kwConnection === 'connected') {
-                    fill = 'hsl(var(--success) / 0.15)';
-                    stroke = 'hsl(var(--success))';
-                    text = 'ON';
-                    pulseDur = '1.6s';
-                  } else if (kwConnection === 'inactive') {
-                    fill = 'rgba(56, 189, 248, 0.15)';
-                    stroke = '#38bdf8';
-                    text = 'ZERO';
-                    isPulse = false;
-                  } else if (kwConnection === 'stale') {
-                    fill = 'rgba(245, 158, 11, 0.15)';
-                    stroke = '#f59e0b';
-                    text = 'STALE';
-                    isPulse = false;
-                  }
-
-                  return (
-                    <>
-                      <rect x={-30} y={0} width={60} height={16} rx={4} fill={fill} stroke={stroke} strokeWidth="0.8" />
-                      <circle cx={-20} cy={8} r={2.5} fill={stroke}>
-                        {isPulse && <animate attributeName="opacity" values="1;0.4;1" dur={pulseDur} repeatCount="indefinite" />}
-                      </circle>
-                      <text x={4} y={12} textAnchor="middle" fontSize="9.5" fontWeight="800" letterSpacing="0.8" fill={stroke}>
-                        {text}
-                      </text>
-                    </>
-                  );
-                })()}
-              </g>
             </g>
           );
         })()}
@@ -719,7 +637,7 @@ const IntakeProcessSimulation: React.FC = () => {
 
         <g clipPath="url(#p-sump-clip)">
           <rect x={sL + 16} y={wY} width={sW - 32} height={sH} fill="url(#p-water)" />
-          {ltLive && levelPercent > 0 && (
+          {levelPercent > 0 && (
             <path fill="hsl(200 80% 95%)" fillOpacity="0.5">
               <animate attributeName="d" values={`M ${sL + 16} ${wY} Q ${sCx - 70} ${wY - 6} ${sCx} ${wY} Q ${sCx + 70} ${wY + 6} ${sR - 16} ${wY} V ${wY + 10} H ${sL + 16} Z;M ${sL + 16} ${wY} Q ${sCx - 70} ${wY + 6} ${sCx} ${wY} Q ${sCx + 70} ${wY - 6} ${sR - 16} ${wY} V ${wY + 10} H ${sL + 16} Z;M ${sL + 16} ${wY} Q ${sCx - 70} ${wY - 6} ${sCx} ${wY} Q ${sCx + 70} ${wY + 6} ${sR - 16} ${wY} V ${wY + 10} H ${sL + 16} Z`} dur="3s" repeatCount="indefinite" />
             </path>
@@ -729,8 +647,8 @@ const IntakeProcessSimulation: React.FC = () => {
         <rect x={sCx - 70} y={sBot + 24} width={140} height={28} rx="6" fill="#0f172a" stroke="#475569" strokeWidth="1.5" />
         <text x={sCx} y={sBot + 43} textAnchor="middle" fontSize="13" fontWeight="800" fill="#cbd5e1" letterSpacing="1.5">INTAKE WELL</text>
 
-        {renderPump(p1x, pump1Running, pt1Live, 'VT 01', 'left', pt1Stale)}
-        {renderPump(p2x, pump2Running, pt2Live, 'VT 02', 'right', pt2Stale)}
+        {renderPump(p1x, pump1Running, 'VT 01', 'left')}
+        {renderPump(p2x, pump2Running, 'VT 02', 'right')}
 
         {/* LT (0–100% scale) */}
         {(() => {
@@ -741,7 +659,7 @@ const IntakeProcessSimulation: React.FC = () => {
             <g>
               <text x={center} y={lt - 12} textAnchor="middle" fontSize="12" fontWeight="800" fill="hsl(var(--foreground))">LT</text>
               <rect x={lx} y={lt} width={barW} height={lh} rx={6} fill="hsl(var(--card))" stroke="hsl(var(--border))" strokeWidth="1.2" />
-              {ltLive && fillH > 0 && (
+              {fillH > 0 && (
                 <rect x={lx + 2} y={lt + lh - fillH} width={innerW} height={fillH} rx={4.5} fill="hsl(200 70% 82%)" opacity="0.85">
                   <animate attributeName="opacity" values="0.8;0.9;0.8" dur="3s" repeatCount="indefinite" />
                 </rect>
@@ -755,19 +673,14 @@ const IntakeProcessSimulation: React.FC = () => {
                   </g>
                 );
               })}
-              {ltLive && fillH > 0 && (
+              {fillH > 0 && (
                 <polygon points={`${lx - 4},${lt + lh - fillH} ${lx - 12},${lt + lh - fillH - 5} ${lx - 12},${lt + lh - fillH + 5}`} fill="hsl(var(--primary))" />
               )}
-              <text x={center} y={lt + lh + 24} textAnchor="middle" fontSize="18" fontWeight="800" fill={!ltLive ? 'hsl(var(--destructive))' : ltStale ? '#f59e0b' : 'hsl(var(--foreground))'} fontFamily="ui-monospace, monospace">
-                {ltLive ? ltVal.toFixed(1) : '--'}
+              <text x={center} y={lt + lh + 24} textAnchor="middle" fontSize="18" fontWeight="800" fill="hsl(var(--foreground))" fontFamily="ui-monospace, monospace">
+                {ltVal.toFixed(1)}
               </text>
               <text x={center} y={lt + lh + 40} textAnchor="middle" fontSize="12" fontWeight="700" fill="hsl(var(--muted-foreground))">{ltTag?.unit ?? '%'}</text>
               <text x={center} y={lt + lh + 58} textAnchor="middle" fontSize="13" fontWeight="800" fill="hsl(var(--muted-foreground))">Sump Level</text>
-              {ltLive && ltStale && (
-                <text x={center} y={lt + lh + 74} textAnchor="middle" fontSize="10" fontWeight="800" fill="#f59e0b" letterSpacing="0.8">
-                  STALE
-                </text>
-              )}
             </g>
           );
         })()}

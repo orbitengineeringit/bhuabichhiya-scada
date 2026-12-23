@@ -257,7 +257,6 @@ const PumpAnalyticsCard: React.FC<PumpAnalyticsCardProps> = memo(({ section, pum
               const liveTag = sectionTags.find(t => t.id === pumpId);
               const liveConn = getTagConnection(liveTag);
               const isLiveOnline = liveConn !== 'no-data';
-              const isStale = liveConn === 'stale';
               const isRunning = isLiveOnline ? (liveTag ? liveTag.value > 0.5 : !!data?.current_state) : false;
               const pumpDisplayName = pumpId.replace('INT-', '').replace('WTP-', '');
 
@@ -286,12 +285,7 @@ const PumpAnalyticsCard: React.FC<PumpAnalyticsCardProps> = memo(({ section, pum
                       </div>
                       <div>
                         <span className="text-base font-bold text-foreground">{pumpDisplayName}</span>
-                        {!isLiveOnline ? (
-                          <div className="flex items-center gap-1 text-xs text-muted-foreground mt-0.5">
-                            <Timer className="h-3 w-3" />
-                            Offline / No telemetry
-                          </div>
-                        ) : lastChange && (
+                        {isLiveOnline && lastChange && (
                           <div className="flex items-center gap-1 text-xs text-muted-foreground mt-0.5">
                             <Timer className="h-3 w-3" />
                             {isRunning ? 'Running' : 'Stopped'} for {formatDuration(stateDuration)}
@@ -304,15 +298,11 @@ const PumpAnalyticsCard: React.FC<PumpAnalyticsCardProps> = memo(({ section, pum
                         <Activity className="h-4 w-4 text-green-500 animate-pulse" />
                       )}
                       <span className={`text-xs px-3 py-1.5 rounded-full font-bold tracking-wide ${
-                        !isLiveOnline
-                          ? 'bg-muted text-muted-foreground ring-1 ring-border/50'
-                          : isStale
-                            ? 'bg-amber-500/15 text-amber-500 ring-1 ring-amber-500/30'
-                            : isRunning
-                              ? 'bg-green-500/15 text-green-500 ring-1 ring-green-500/30 shadow-sm'
-                              : 'bg-destructive/12 text-destructive ring-1 ring-destructive/20'
+                        isRunning
+                          ? 'bg-green-500/15 text-green-500 ring-1 ring-green-500/30 shadow-sm'
+                          : 'bg-destructive/12 text-destructive ring-1 ring-destructive/20'
                       }`}>
-                        {!isLiveOnline ? '○ OFFLINE' : isStale ? (isRunning ? '● STALE (ON)' : '○ STALE (OFF)') : isRunning ? '● RUNNING' : '○ STOPPED'}
+                        {isRunning ? '● RUNNING' : '○ STOPPED'}
                       </span>
                     </div>
                   </div>

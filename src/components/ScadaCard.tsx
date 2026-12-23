@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, forwardRef } from 'react';
 import { useScada, TagData } from '@/contexts/ScadaContext';
-import { Activity, Gauge, Thermometer, Droplets, Zap, Settings2, AlertCircle, Bell, Wifi, WifiOff, TrendingUp, CircleSlash } from 'lucide-react';
+import { Activity, Gauge, Thermometer, Droplets, Zap, Settings2, AlertCircle, Bell, TrendingUp } from 'lucide-react';
 import AlarmSettingsModal, { AlarmSettings } from './AlarmSettingsModal';
 import SensorTrendModal from './SensorTrendModal';
 import { Button } from '@/components/ui/button';
@@ -9,7 +9,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { useTagConnection } from '@/hooks/useTagConnection';
 
 interface ScadaCardProps {
   tag: TagData;
@@ -42,9 +41,6 @@ const ScadaCard = forwardRef<HTMLDivElement, ScadaCardProps>(({ tag, section, in
     }
   }, [tag.value]);
 
-  // Single shared rule (see useTagConnection): 'connected' | 'inactive' | 'stale' | 'no-data'.
-  const connectionStatus = useTagConnection(tag);
-
   const handleAlarmSettingsSave = (settings: AlarmSettings) => {
     updateTagAlarmSettings(section, tag.id, settings);
   };
@@ -64,36 +60,6 @@ const ScadaCard = forwardRef<HTMLDivElement, ScadaCardProps>(({ tag, section, in
   const statusColor = getStatusColor();
   const hasAlarmConfig = tag.alarmEnabled && (tag.highSetpoint !== undefined || tag.lowSetpoint !== undefined);
 
-  const getConnectionBadge = () => {
-    if (!tag.isActive) return null;
-    switch (connectionStatus) {
-      case 'connected':
-        return (
-          <span className="status-indicator status-active">
-            <Wifi className="w-3 h-3 text-success" />
-          </span>
-        );
-      case 'inactive':
-        return (
-          <span className="status-indicator bg-sky-500/10 text-sky-500">
-            <CircleSlash className="w-3 h-3" />
-          </span>
-        );
-      case 'stale':
-        return (
-          <span className="status-indicator bg-warning/10 text-warning animate-pulse">
-            <CircleSlash className="w-3 h-3" />
-          </span>
-        );
-      case 'no-data':
-        return (
-          <span className="status-indicator bg-destructive/10 text-destructive animate-pulse">
-            <WifiOff className="w-3 h-3" />
-          </span>
-        );
-    }
-  };
-
   return (
     <>
       <div
@@ -104,8 +70,6 @@ const ScadaCard = forwardRef<HTMLDivElement, ScadaCardProps>(({ tag, section, in
           hover:ring-1 hover:ring-primary/20
           ${configMode ? 'config-active' : ''}
           ${!tag.isActive ? 'opacity-60' : ''}
-          ${connectionStatus === 'no-data' ? 'border-destructive/40' : ''}
-          ${connectionStatus === 'stale' ? 'border-warning/40' : ''}
         `}
         style={{ animationDelay: `${index * 50}ms` }}
         onClick={() => tag.isActive && setShowTrends(true)}
@@ -131,7 +95,6 @@ const ScadaCard = forwardRef<HTMLDivElement, ScadaCardProps>(({ tag, section, in
               <span className="text-[10px] font-mono text-muted-foreground tracking-wider uppercase">
                 {tag.id}
               </span>
-              {getConnectionBadge()}
             </div>
             
             <div className="flex items-center gap-1.5">
@@ -194,22 +157,11 @@ const ScadaCard = forwardRef<HTMLDivElement, ScadaCardProps>(({ tag, section, in
             </div>
           )}
 
-          <div className="h-1 bg-secondary/80 rounded-full overflow-hidden mb-2">
+          <div className="h-1 bg-secondary/80 rounded-full overflow-hidden">
             {tag.isActive && (
               <div className={`h-full rounded-full transition-all duration-300 ease-out bg-${statusColor}`}
                 style={{ width: `${Math.min(100, Math.max(0, percentage))}%` }} />
             )}
-          </div>
-
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              {tag.isActive && connectionStatus === 'connected' && (
-                <div className="w-1.5 h-1.5 rounded-full bg-success pulse-live" />
-              )}
-              <span className="text-[10px] text-muted-foreground font-mono">
-                {tag.isActive ? tag.timestamp.toLocaleTimeString() : 'Inactive'}
-              </span>
-            </div>
           </div>
         </div>
       </div>

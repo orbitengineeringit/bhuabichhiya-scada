@@ -1,17 +1,15 @@
 import type { TagData } from '@/contexts/ScadaContext';
 import { ConnectionState, getTagConnection, isTagLive } from '@/hooks/useTagConnection';
 
-export type FreshnessSummaryState = 'live' | 'zero' | 'stale' | 'offline';
+export type FreshnessSummaryState = 'live' | 'zero' | 'offline';
 
 export interface TagGroupFreshness {
   totalCount: number;
   onlineCount: number;
   connectedCount: number;
   inactiveCount: number;
-  staleCount: number;
   offlineCount: number;
   isOnline: boolean;
-  isStale: boolean;
   isZeroOnly: boolean;
   state: FreshnessSummaryState;
   latestTag?: TagData;
@@ -41,9 +39,8 @@ export const formatRelativeAge = (date?: Date | string | null): string => {
 };
 
 /**
- * Summarize connection freshness across a scoped set of installed tags.
- * Treats 'connected' and 'inactive' (active 0) as fresh, 'stale' as held/delayed,
- * and 'no-data' as offline.
+ * Summarize connection state across a scoped set of installed tags.
+ * Treats 'connected' and 'inactive' (active 0) as online, and 'no-data' as offline.
  */
 export const summarizeTagGroup = (tags: TagData[], ids?: string[]): TagGroupFreshness => {
   const idSet = ids ? new Set(ids) : null;
@@ -51,7 +48,6 @@ export const summarizeTagGroup = (tags: TagData[], ids?: string[]): TagGroupFres
 
   let connectedCount = 0;
   let inactiveCount = 0;
-  let staleCount = 0;
   let offlineCount = 0;
   let latestTag: TagData | undefined;
   let latestMs = 0;
@@ -60,7 +56,6 @@ export const summarizeTagGroup = (tags: TagData[], ids?: string[]): TagGroupFres
     const conn = getTagConnection(tag);
     if (conn === 'connected') connectedCount++;
     else if (conn === 'inactive') inactiveCount++;
-    else if (conn === 'stale') staleCount++;
     else offlineCount++;
 
     if (tag.lastDataTime) {
@@ -72,16 +67,13 @@ export const summarizeTagGroup = (tags: TagData[], ids?: string[]): TagGroupFres
     }
   }
 
-  const onlineCount = connectedCount + inactiveCount + staleCount;
+  const onlineCount = connectedCount + inactiveCount;
   const isOnline = onlineCount > 0;
-  const isStale = isOnline && connectedCount === 0 && inactiveCount === 0;
-  const isZeroOnly = isOnline && !isStale && connectedCount === 0 && staleCount === 0;
+  const isZeroOnly = isOnline && connectedCount === 0;
 
   let state: FreshnessSummaryState = 'offline';
   if (isOnline) {
-    if (isStale) state = 'stale';
-    else if (isZeroOnly) state = 'zero';
-    else state = 'live';
+    state = isZeroOnly ? 'zero' : 'live';
   }
 
   return {
@@ -89,10 +81,8 @@ export const summarizeTagGroup = (tags: TagData[], ids?: string[]): TagGroupFres
     onlineCount,
     connectedCount,
     inactiveCount,
-    staleCount,
     offlineCount,
     isOnline,
-    isStale,
     isZeroOnly,
     state,
     latestTag,
@@ -108,15 +98,14 @@ export interface CombinedPtResolution {
   pump2Running: boolean;
   connection: ConnectionState;
   isLive: boolean;
-  isStale: boolean;
   isOffline: boolean;
   usingFallback: boolean;
   displayTime?: Date;
 }
 
 /**
- * Resolve combined header pressure and 4-state connection from canonical PT_03
- * with fallback to live PT_01 / PT_02 readings when PT_03 is offline.
+ * Resolve combined header pressure and connection state from canonical PT_03
+ * with fallback to PT_01 / PT_02 readings when PT_03 has no data.
  */
 export const resolveCombinedPtState = (
   canonicalTag?: TagData | null,
@@ -156,12 +145,7 @@ export const resolveCombinedPtState = (
 
   let connection: ConnectionState = canonicalConn;
   if (usingFallback) {
-    const livePtConns = [pt1Live ? pt1Conn : null, pt2Live ? pt2Conn : null].filter(Boolean) as ConnectionState[];
-    if (livePtConns.length > 0 && livePtConns.every((c) => c === 'stale')) {
-      connection = 'stale';
-    } else {
-      connection = combinedPtValue === 0 ? 'inactive' : 'connected';
-    }
+    connection = combinedPtValue === 0 ? 'inactive' : 'connected';
   }
 
   let displayTime: Date | undefined;
@@ -191,7 +175,6 @@ export const resolveCombinedPtState = (
     pump2Running,
     connection,
     isLive: connection !== 'no-data',
-    isStale: connection === 'stale',
     isOffline: connection === 'no-data',
     usingFallback,
     displayTime,

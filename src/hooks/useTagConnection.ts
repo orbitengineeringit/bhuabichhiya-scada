@@ -5,39 +5,39 @@ import type { TagData } from '@/contexts/ScadaContext';
  * Single source of truth for sensor status indicator state across the dashboard.
  *
  * Returns one of:
- *  - 'connected' : Fresh communication within station stale window, value is non-zero.
- *  - 'inactive'  : Fresh communication within station stale window, value is exactly 0.0.
- *  - 'stale'     : Delayed communication (> staleAfterMs and <= offlineAfterMs since last packet).
- *  - 'no-data'   : Disconnected / Offline (no data received, status disconnected, or > offlineAfterMs).
+ *  - 'connected' : Telemetry has been received and value is non-zero.
+ *  - 'inactive'  : Telemetry has been received and value is exactly 0.0.
+ *  - 'no-data'   : No telemetry has ever been received yet.
  */
-export type ConnectionState = 'connected' | 'no-data' | 'inactive' | 'stale';
+export type ConnectionState = 'connected' | 'no-data' | 'inactive';
 
-export const DEFAULT_STALE_AFTER_MS = 15 * 60_000;
+export const HOME_LIVE_WINDOW_MS = 60 * 60_000; // 1 hour (3600s)
 export const DEFAULT_OFFLINE_AFTER_MS = 45 * 60_000;
-
-export const STALE_AFTER_MS = DEFAULT_STALE_AFTER_MS;
-export const OFFLINE_AFTER_MS = DEFAULT_OFFLINE_AFTER_MS;
 
 const MIN_VALID_INTERVAL_MS = 5_000;
 const MAX_VALID_INTERVAL_MS = 15 * 60_000;
-const MIN_ADAPTIVE_STALE_MS = 5 * 60_000;
-const MAX_ADAPTIVE_STALE_MS = 15 * 60_000;
 const MIN_ADAPTIVE_OFFLINE_MS = 15 * 60_000;
 const MAX_ADAPTIVE_OFFLINE_MS = 45 * 60_000;
 const MAX_INTERVAL_SAMPLES = 6;
 const CONSERVATIVE_WINDOW_SIZE = 4;
 
 export interface ConnectionThresholds {
-  staleAfterMs: number;
   offlineAfterMs: number;
   observedIntervalMs: number | null;
 }
 
 export interface SectionConnectionSummary {
   liveCount: number;
-  staleCount: number;
   offlineCount: number;
-  state: 'live' | 'stale' | 'offline';
+  state: 'live' | 'offline';
+  latestDataTime?: Date;
+}
+
+export interface HomeUnitLiveStatus {
+  isLive: boolean;
+  intakeLive: boolean;
+  wtpLive: boolean;
+  ohtLive: boolean;
   latestDataTime?: Date;
 }
 
@@ -131,12 +131,11 @@ export const resetStationCadence = (stationKey?: string): void => {
   }
 };
 
-/** Get adaptive stale/offline thresholds for a station key. */
+/** Get adaptive offline threshold for a station key (used internally by MQTT watchdog/alarms). */
 export const getStationThresholds = (stationKey: string): ConnectionThresholds => {
   const state = stationCadence.get(stationKey);
   if (!state || state.intervals.length < 2) {
     return {
-      staleAfterMs: DEFAULT_STALE_AFTER_MS,
       offlineAfterMs: DEFAULT_OFFLINE_AFTER_MS,
       observedIntervalMs: null,
     };
@@ -144,26 +143,26 @@ export const getStationThresholds = (stationKey: string): ConnectionThresholds =
 
   const recent = state.intervals.slice(-CONSERVATIVE_WINDOW_SIZE);
   const observedIntervalMs = Math.max(...recent);
-  const staleAfterMs = clamp(
-    Math.max(MIN_ADAPTIVE_STALE_MS, observedIntervalMs * 4 + 60_000),
-    MIN_ADAPTIVE_STALE_MS,
-    MAX_ADAPTIVE_STALE_MS
-  );
   const offlineAfterMs = clamp(
     Math.max(MIN_ADAPTIVE_OFFLINE_MS, observedIntervalMs * 10 + 120_000),
     MIN_ADAPTIVE_OFFLINE_MS,
     MAX_ADAPTIVE_OFFLINE_MS
   );
 
-  return { staleAfterMs, offlineAfterMs, observedIntervalMs };
+  return { offlineAfterMs, observedIntervalMs };
 };
 
-/** Get adaptive stale/offline thresholds for a specific tag. */
+/** Get adaptive offline threshold for a specific tag (used internally by MQTT watchdog/alarms). */
 export const getTagThresholds = (tag?: TagData | null): ConnectionThresholds => {
   return getStationThresholds(getTagStationKey(tag));
 };
 
-export const getTagConnection = (tag?: TagData | null, nowMs: number = Date.now()): ConnectionState => {
+/**
+ * Determine display connection state for a tag.
+ * Once telemetry has been received (`lastDataTime` is valid), the tag remains
+ * 'connected' (or 'inactive' when value is 0) indefinitely until new data arrives.
+ */
+export const getTagConnection = (tag?: TagData | null): ConnectionState => {
   if (!tag || !tag.lastDataTime) {
     return 'no-data';
   }
@@ -173,35 +172,18 @@ export const getTagConnection = (tag?: TagData | null, nowMs: number = Date.now(
     return 'no-data';
   }
 
-  const { staleAfterMs, offlineAfterMs } = getTagThresholds(tag);
-  const elapsed = nowMs - lastMs;
-  if (tag.status === 'disconnected' || elapsed > offlineAfterMs) {
-    return 'no-data';
-  }
-  if (elapsed > staleAfterMs) {
-    return 'stale';
-  }
-
   // Active state logic: if value is exactly 0, show ZERO, else ON
   return tag.value === 0 ? 'inactive' : 'connected';
 };
 
 export const useTagConnection = (tag?: TagData | null): ConnectionState => {
-  const [, tick] = useState(0);
-
-  // Re-evaluate every second so that stale/offline transitions update live
-  useEffect(() => {
-    const id = setInterval(() => tick(t => (t + 1) % 1_000_000), 1000);
-    return () => clearInterval(id);
-  }, []);
-
   return getTagConnection(tag);
 };
 
-/** Convenience boolean: true when sensor has live or recently-seen telemetry (not offline). */
-export const isTagLive = (tag?: TagData | null, nowMs?: number): boolean => {
-  const conn = getTagConnection(tag, nowMs);
-  return conn === 'connected' || conn === 'inactive' || conn === 'stale';
+/** Convenience boolean: true whenever sensor has received telemetry (never expires to stale/offline). */
+export const isTagLive = (tag?: TagData | null): boolean => {
+  const conn = getTagConnection(tag);
+  return conn === 'connected' || conn === 'inactive';
 };
 
 /** Format how long ago a tag last received telemetry (e.g. "15s ago", "2m ago", "Never"). */
@@ -219,23 +201,19 @@ export const formatLastSeen = (tag?: TagData | null, nowMs: number = Date.now())
   return new Date(lastMs).toLocaleTimeString();
 };
 
-/** Summarize freshness across a section/station tag list (ignoring notInstalled sensors). */
+/** Summarize connection state across a section/station tag list (ignoring notInstalled sensors). */
 export const getSectionConnectionSummary = (
-  tags: TagData[],
-  nowMs: number = Date.now()
+  tags: TagData[]
 ): SectionConnectionSummary => {
   const installed = tags.filter(t => !t.notInstalled);
   let liveCount = 0;
-  let staleCount = 0;
   let offlineCount = 0;
   let latestMs = -Infinity;
 
   for (const tag of installed) {
-    const conn = getTagConnection(tag, nowMs);
+    const conn = getTagConnection(tag);
     if (conn === 'connected' || conn === 'inactive') {
       liveCount++;
-    } else if (conn === 'stale') {
-      staleCount++;
     } else {
       offlineCount++;
     }
@@ -248,14 +226,74 @@ export const getSectionConnectionSummary = (
     }
   }
 
-  const state: 'live' | 'stale' | 'offline' =
-    liveCount > 0 ? 'live' : staleCount > 0 ? 'stale' : 'offline';
-
   return {
     liveCount,
-    staleCount,
     offlineCount,
-    state,
+    state: liveCount > 0 ? 'live' : 'offline',
     latestDataTime: Number.isFinite(latestMs) ? new Date(latestMs) : undefined,
   };
+};
+
+/** Returns true if at least one installed tag in the unit received data within `windowMs` (default 1 hour). */
+export const hasRecentUnitData = (
+  tags: TagData[],
+  nowMs: number = Date.now(),
+  windowMs: number = HOME_LIVE_WINDOW_MS
+): boolean => {
+  return tags.some(tag => {
+    if (tag.notInstalled || !tag.lastDataTime) return false;
+    const ms = new Date(tag.lastDataTime).getTime();
+    return Number.isFinite(ms) && nowMs - ms <= windowMs;
+  });
+};
+
+/**
+ * Compute Home Live/Offline status:
+ * LIVE if at least 1 unit among Intake, WTP, or OHT received data within the last 1 hour (3600s);
+ * OFFLINE only if none of them have received data in the last 1 hour.
+ */
+export const getHomeLiveStatus = (
+  intakeTags: TagData[],
+  wtpTags: TagData[],
+  ohtTags: TagData[],
+  nowMs: number = Date.now(),
+  windowMs: number = HOME_LIVE_WINDOW_MS
+): HomeUnitLiveStatus => {
+  const intakeLive = hasRecentUnitData(intakeTags, nowMs, windowMs);
+  const wtpLive = hasRecentUnitData(wtpTags, nowMs, windowMs);
+  const ohtLive = hasRecentUnitData(ohtTags, nowMs, windowMs);
+
+  let latestMs = -Infinity;
+  for (const tag of [...intakeTags, ...wtpTags, ...ohtTags]) {
+    if (tag.notInstalled || !tag.lastDataTime) continue;
+    const ms = new Date(tag.lastDataTime).getTime();
+    if (Number.isFinite(ms) && ms > latestMs) {
+      latestMs = ms;
+    }
+  }
+
+  return {
+    isLive: intakeLive || wtpLive || ohtLive,
+    intakeLive,
+    wtpLive,
+    ohtLive,
+    latestDataTime: Number.isFinite(latestMs) ? new Date(latestMs) : undefined,
+  };
+};
+
+/** Reactive hook for the Home 1-hour Live/Offline indicator. */
+export const useHomeLiveStatus = (
+  intakeTags: TagData[],
+  wtpTags: TagData[],
+  ohtTags: TagData[],
+  windowMs: number = HOME_LIVE_WINDOW_MS
+): HomeUnitLiveStatus => {
+  const [, tick] = useState(0);
+
+  useEffect(() => {
+    const id = setInterval(() => tick(t => (t + 1) % 1_000_000), 5_000);
+    return () => clearInterval(id);
+  }, []);
+
+  return getHomeLiveStatus(intakeTags, wtpTags, ohtTags, Date.now(), windowMs);
 };

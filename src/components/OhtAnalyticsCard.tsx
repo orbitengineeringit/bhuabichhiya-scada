@@ -64,7 +64,7 @@ const TankLevelBars: React.FC<{ tanks: TankData[] }> = memo(({ tanks }) => {
               {tank.label}
             </span>
             <div className="absolute -top-12 left-1/2 -translate-x-1/2 bg-popover text-popover-foreground text-[10px] px-2.5 py-1.5 rounded-lg shadow-lg opacity-0 group-hover:opacity-100 pointer-events-none whitespace-nowrap z-20 border border-border backdrop-blur-sm transition-opacity duration-200">
-              {tank.ltOnline ? `${tank.level.toFixed(1)}%` : 'Offline (--)'}
+              {tank.ltOnline ? `${tank.level.toFixed(1)}%` : '--'}
             </div>
           </div>
         );

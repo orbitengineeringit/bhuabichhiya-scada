@@ -14,7 +14,6 @@ import {
 import {
   getStationKey,
   getStationThresholds,
-  getTagConnection,
   getTagThresholds,
   recordStationPacket,
 } from '@/hooks/useTagConnection';
@@ -144,7 +143,12 @@ export const SCADA_STATION_KEYS = ['intake', 'wtp', 'oht:OHT-1', 'oht:OHT-2', 'o
 export const isTagFreshlyConnected = (
   tag?: TagData | null,
   nowMs: number = Date.now()
-): boolean => Boolean(tag && tag.status === 'connected' && getTagConnection(tag, nowMs) !== 'no-data');
+): boolean => {
+  if (!tag || tag.status !== 'connected' || !tag.lastDataTime) return false;
+  const lastMs = new Date(tag.lastDataTime).getTime();
+  if (!Number.isFinite(lastMs)) return false;
+  return nowMs - lastMs <= getTagThresholds(tag).offlineAfterMs;
+};
 
 /** Atomically apply all mapped readings & derived pump updates for a single MQTT packet. */
 export const applyTagUpdates = (

@@ -1,8 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useScada, TagData } from '@/contexts/ScadaContext';
-import { formatLastSeen } from '@/hooks/useTagConnection';
-import { summarizeTagGroup } from '@/components/tagFreshness';
 import StatusBar from '@/components/StatusBar';
 import InstrumentCard from '@/components/InstrumentCard';
 import SortableCardGrid, { SortableItem } from '@/components/SortableCardGrid';
@@ -50,11 +48,6 @@ const OhtTankIcon: React.FC<{ colorHsl: string; label: string }> = ({ colorHsl, 
 );
 
 const OhtSubsection: React.FC<{ config: OhtConfig; tags: TagData[]; viewMode: 'cards' | 'process' }> = ({ config, tags, viewMode }) => {
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const id = setInterval(() => setTick((t) => (t + 1) % 1_000_000), 1000);
-    return () => clearInterval(id);
-  }, []);
   const findTag = (id: string) => tags.find((t) => t.id === id);
 
   const sensorIds = useMemo(() => config.sensors.filter(s => !s.notInstalled).map(s => s.id), [config.sensors]);
@@ -63,16 +56,6 @@ const OhtSubsection: React.FC<{ config: OhtConfig; tags: TagData[]; viewMode: 'c
     config.sensors.forEach(s => { map[s.id] = s; });
     return map;
   }, [config.sensors]);
-
-  const installedTags = sensorIds.map(findTag).filter((t): t is TagData => Boolean(t) && !t.notInstalled);
-  const { state, latestTag } = summarizeTagGroup(installedTags);
-
-  const badge = (() => {
-    if (state === 'live') return { label: 'LIVE', dot: `${config.color} pulse-live`, cls: 'bg-success/15 text-success border border-success/30' };
-    if (state === 'zero') return { label: 'ZERO', dot: 'bg-sky-500', cls: 'bg-sky-500/15 text-sky-500 border border-sky-500/30' };
-    if (state === 'stale') return { label: 'STALE', dot: 'bg-amber-500', cls: 'bg-amber-500/15 text-amber-500 border border-amber-500/30' };
-    return { label: 'OFF', dot: 'bg-destructive/60', cls: 'bg-destructive/15 text-destructive border border-destructive/30' };
-  })();
 
   return (
     <div className={`mb-4 rounded-2xl border ${config.borderColor} ${config.bgColor} p-3 sm:p-4 relative overflow-hidden transition-all duration-300 hover:shadow-lg`}>
@@ -84,14 +67,10 @@ const OhtSubsection: React.FC<{ config: OhtConfig; tags: TagData[]; viewMode: 'c
         </div>
         <div>
           <h3 className="text-lg font-bold text-foreground flex items-center gap-2">
-            <div className={`w-3 h-3 rounded-full shrink-0 ${badge.dot}`} />
             <span>{config.title}</span>
-            <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md tracking-wider ${badge.cls}`}>
-              {badge.label}
-            </span>
           </h3>
           <p className="text-xs text-muted-foreground">
-            {config.capacity}{latestTag?.lastDataTime ? ` · ${formatLastSeen(latestTag)}` : ''}
+            {config.capacity}
           </p>
         </div>
       </div>

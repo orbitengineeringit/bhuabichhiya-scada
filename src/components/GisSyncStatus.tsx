@@ -28,7 +28,7 @@ type ParamRow = {
   value: string;
   unit?: string;
   sensorId: string;
-  state: 'live' | 'stale' | 'offline' | 'not-installed';
+  state: 'live' | 'offline' | 'not-installed';
 };
 
 const VENDOR_KEY = 'UADDORESREG022';
@@ -145,7 +145,7 @@ const GisSyncStatus = () => {
         value: f(tag.value, decimals),
         unit,
         sensorId: id,
-        state: conn === 'stale' ? 'stale' : 'live',
+        state: 'live',
       };
     };
 
@@ -423,10 +423,8 @@ const StationCard = ({ label, deviceId, success, unknown: unknownProp, status, d
   const [showJson, setShowJson] = useState(false);
   const [showResp, setShowResp] = useState(false);
   const installedRows = rows.filter(r => r.state !== 'not-installed');
-  const stationOnline = installedRows.some(r => r.state === 'live' || r.state === 'stale');
-  const stationHasFresh = installedRows.some(r => r.state === 'live');
+  const stationOnline = installedRows.some(r => r.state === 'live');
   const stationOffline = installedRows.length > 0 && !stationOnline;
-  const stationStale = stationOnline && !stationHasFresh;
 
   return (
     <div className="w-[260px] sm:w-[300px] shrink-0 rounded-xl border bg-card overflow-hidden flex flex-col">
@@ -446,10 +444,6 @@ const StationCard = ({ label, deviceId, success, unknown: unknownProp, status, d
         {stationOffline ? (
           <Badge className="text-[9px] font-bold bg-destructive/15 text-destructive border-destructive/30">
             OFF
-          </Badge>
-        ) : stationStale ? (
-          <Badge className="text-[9px] font-bold bg-amber-500/15 text-amber-500 border-amber-500/30">
-            STALE
           </Badge>
         ) : (
           <Badge className="text-[9px] font-bold bg-success/15 text-success border-success/30">
@@ -510,18 +504,14 @@ const FragmentRow = ({ row }: { row: ParamRow }) => {
       ? 'bg-muted text-muted-foreground font-medium'
       : row.state === 'offline'
         ? 'bg-destructive/10 text-destructive font-bold'
-        : row.state === 'stale'
-          ? 'bg-amber-500/15 text-amber-500 font-bold'
-          : 'bg-primary/10 text-primary font-bold';
+        : 'bg-primary/10 text-primary font-bold';
 
   const title =
     row.state === 'offline'
-      ? 'Offline — will not push stale data to Garud'
-      : row.state === 'stale'
-        ? 'Stale — delayed telemetry'
-        : row.state === 'not-installed'
-          ? 'Sensor not installed at site'
-          : undefined;
+      ? 'Offline — no telemetry received'
+      : row.state === 'not-installed'
+        ? 'Sensor not installed at site'
+        : undefined;
 
   return (
     <>
@@ -529,7 +519,6 @@ const FragmentRow = ({ row }: { row: ParamRow }) => {
       <div className="text-right">
         <span title={title} className={`inline-block px-1.5 py-0.5 rounded ${pillClass}`}>
           {row.value}
-          {row.state === 'stale' ? <span className="text-[8px] ml-1 uppercase">(Stale)</span> : null}
           {row.unit ? <span className="text-muted-foreground font-normal ml-1">{row.unit}</span> : null}
         </span>
       </div>

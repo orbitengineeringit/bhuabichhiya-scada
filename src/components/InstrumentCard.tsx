@@ -17,16 +17,8 @@ import WtpPump from './instruments/WtpPump';
 import AlarmSettingsModal, { AlarmSettings } from './AlarmSettingsModal';
 import SensorTrendModal from './SensorTrendModal';
 import { Button } from '@/components/ui/button';
-import { Bell, TrendingUp, Wifi, WifiOff, CircleSlash, AlertTriangle } from 'lucide-react';
+import { Bell, TrendingUp } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { useTagConnection } from '@/hooks/useTagConnection';
-import { formatLastTimestamp, formatRelativeAge } from '@/components/tagFreshness';
-
-const formatTagLastValue = (tag: TagData, sensor: BuaBicchiyaSensor): string => {
-  if (sensor.type === 'digital') return tag.value > 0.5 ? 'ON' : 'OFF';
-  const valStr = sensor.type === 'totalizer' ? tag.value.toLocaleString() : tag.value.toFixed(2);
-  return tag.unit ? `${valStr} ${tag.unit}` : valStr;
-};
 
 interface InstrumentCardProps {
   tag: TagData;
@@ -51,12 +43,7 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
     }
   }, [tag.value]);
 
-  // Single shared connection rule (see useTagConnection).
-  // 'connected' | 'inactive' | 'stale' | 'no-data'
-  const connection = useTagConnection(tag);
   const showNotInstalled = Boolean(sensor.notInstalled || tag.notInstalled);
-  const isOffline = connection === 'no-data';
-  const isStale = connection === 'stale';
 
   const handleAlarmSave = useCallback((settings: AlarmSettings) => {
     updateTagAlarmSettings(section, tag.id, settings);
@@ -74,33 +61,6 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
             <span className="text-lg">🚫</span>
           </div>
           <span className="text-xs font-semibold text-muted-foreground">Device Not Installed</span>
-        </div>
-      );
-    }
-
-    if (isOffline) {
-      if (showNotInstalled) {
-        return (
-          <div className="flex flex-col items-center justify-center text-center gap-2 py-4">
-            <div className="w-10 h-10 rounded-full bg-muted/50 flex items-center justify-center">
-              <span className="text-lg">🚫</span>
-            </div>
-            <span className="text-xs font-semibold text-muted-foreground">Device Not Installed</span>
-          </div>
-        );
-      }
-
-      return (
-        <div className="flex flex-col items-center justify-center text-center gap-1.5 py-4 px-2 w-full rounded-lg bg-destructive/5 border border-destructive/20">
-          <div className="w-9 h-9 rounded-full bg-destructive/10 flex items-center justify-center">
-            <WifiOff className="w-4 h-4 text-destructive" />
-          </div>
-          <span className="text-xs font-semibold text-destructive">Offline / No Signal</span>
-          <span className="text-[10px] text-muted-foreground font-mono">
-            {tag.lastDataTime
-              ? `Last: ${formatTagLastValue(tag, sensor)} at ${formatLastTimestamp(tag.lastDataTime)}`
-              : 'Awaiting telemetry'}
-          </span>
         </div>
       );
     }
@@ -194,81 +154,21 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
     }
   };
 
-  const getHealthBadge = () => {
-    // 4-state badge so operators can tell ON, ZERO, STALE, and OFF instantly.
-    let label: string;
-    let className: string;
-    if (connection === 'connected') {
-      label = 'ON';
-      className = 'bg-success/15 text-success border border-success/30';
-    } else if (connection === 'inactive') {
-      label = 'ZERO';
-      className = 'bg-sky-500/15 text-sky-500 border border-sky-500/30';
-    } else if (connection === 'stale') {
-      label = 'STALE';
-      className = 'bg-amber-500/15 text-amber-500 border border-amber-500/30';
-    } else {
-      label = 'OFF';
-      className = 'bg-destructive/15 text-destructive border border-destructive/30 animate-pulse';
-    }
-    return (
-      <span className={`text-[8px] sm:text-[9px] font-bold px-1.5 py-0.5 rounded-md tracking-wider ${className}`}>
-        {label}
-      </span>
-    );
-  };
-
-  const ConnIcon: React.FC<{ className?: string }> = ({ className }) => {
-    if (connection === 'connected') return <Wifi className={`${className} text-success`} />;
-    if (connection === 'inactive') return <CircleSlash className={`${className} text-sky-500`} />;
-    if (connection === 'stale') return <AlertTriangle className={`${className} text-amber-500`} />;
-    return <WifiOff className={`${className} text-destructive animate-pulse`} />;
-  };
-
-  const cardBorderClass =
-    connection === 'no-data'
-      ? 'border-destructive/50'
-      : connection === 'stale'
-        ? 'border-amber-500/50'
-        : connection === 'inactive'
-          ? 'border-sky-500/30'
-          : '';
-
-  const renderFooterTimestamp = () => {
-    const hasDataTime = Boolean(tag.lastDataTime);
-    const timeText = hasDataTime ? formatLastTimestamp(tag.lastDataTime) : formatLastTimestamp(tag.timestamp);
-    const age = hasDataTime ? formatRelativeAge(tag.lastDataTime) : '';
-    return (
-      <div className="flex items-center gap-1 mt-1">
-        {connection === 'connected' && <div className="w-1.5 h-1.5 rounded-full bg-success pulse-live shrink-0" />}
-        {connection === 'inactive' && <div className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />}
-        {connection === 'stale' && <div className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />}
-        {connection === 'no-data' && <div className="w-1.5 h-1.5 rounded-full bg-destructive shrink-0" />}
-        <span className={`text-[9px] sm:text-[10px] font-mono truncate ${isStale ? 'text-amber-500' : 'text-muted-foreground'}`}>
-          {isOffline && !hasDataTime ? 'No signal' : age ? `${age} · ${timeText}` : timeText}
-        </span>
-      </div>
-    );
-  };
-
   if (isDigital) {
     return (
       <div
-        className={`premium-card rounded-xl p-3 sm:p-4 relative overflow-visible opacity-0 animate-fade-in flex flex-col h-full ${cardBorderClass}`}
+        className="premium-card rounded-xl p-3 sm:p-4 relative overflow-visible opacity-0 animate-fade-in flex flex-col h-full"
         style={{ animationDelay: `${index * 40}ms` }}
       >
         <div className="relative z-10 flex flex-col flex-1">
           <div className="flex items-center justify-between mb-1.5 sm:mb-2">
             <div className="flex items-center gap-1 min-w-0">
-              <ConnIcon className="w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0" />
               <span className="text-[10px] sm:text-xs text-muted-foreground font-medium truncate">{sensor.label}</span>
             </div>
-            {getHealthBadge()}
           </div>
           <div className="flex-1 flex items-center justify-center">
             {renderInstrument()}
           </div>
-          {renderFooterTimestamp()}
         </div>
       </div>
     );
@@ -277,21 +177,14 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
   return (
     <>
       <div
-        className={`
-          premium-card rounded-xl p-2 sm:p-3 relative overflow-visible cursor-pointer
-          opacity-0 animate-fade-in
-          flex flex-col h-full
-          ${cardBorderClass}
-        `}
+        className="premium-card rounded-xl p-2 sm:p-3 relative overflow-visible cursor-pointer opacity-0 animate-fade-in flex flex-col h-full"
         style={{ animationDelay: `${index * 40}ms` }}
         onClick={() => setShowTrends(true)}
       >
         <div className="relative z-10 flex flex-col flex-1">
           <div className="flex items-center justify-between mb-1.5 sm:mb-2 shrink-0">
             <div className="flex items-center gap-1 min-w-0">
-              <ConnIcon className="w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0" />
               <span className="text-[10px] sm:text-xs text-muted-foreground font-medium truncate">{sensor.label}</span>
-              {getHealthBadge()}
             </div>
             <div className="flex gap-0 sm:gap-0.5 shrink-0">
               <Tooltip delayDuration={150}>
@@ -324,19 +217,17 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
             {(tag.highSetpoint !== undefined || tag.lowSetpoint !== undefined) && (
               <div className="flex gap-0.5 sm:gap-1 text-xs mt-1">
                 {tag.highSetpoint !== undefined && (
-                  <span className={`px-1 sm:px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-mono ${!isOffline && tag.value > tag.highSetpoint ? 'bg-destructive/20 text-destructive' : 'bg-secondary text-muted-foreground'}`}>
+                  <span className={`px-1 sm:px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-mono ${tag.value > tag.highSetpoint ? 'bg-destructive/20 text-destructive' : 'bg-secondary text-muted-foreground'}`}>
                     H:{tag.highSetpoint}
                   </span>
                 )}
                 {tag.lowSetpoint !== undefined && (
-                  <span className={`px-1 sm:px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-mono ${!isOffline && tag.value < tag.lowSetpoint ? 'bg-warning/20 text-warning' : 'bg-secondary text-muted-foreground'}`}>
+                  <span className={`px-1 sm:px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-mono ${tag.value < tag.lowSetpoint ? 'bg-warning/20 text-warning' : 'bg-secondary text-muted-foreground'}`}>
                     L:{tag.lowSetpoint}
                   </span>
                 )}
               </div>
             )}
-
-            {renderFooterTimestamp()}
           </div>
         </div>
       </div>
@@ -348,7 +239,7 @@ const InstrumentCard: React.FC<InstrumentCardProps> = memo(({ tag, sensor, secti
       {showTrends && (
         <SensorTrendModal open={showTrends} onOpenChange={setShowTrends}
           tagId={tag.id} label={tag.label} unit={tag.unit} section={section}
-          highSetpoint={tag.highSetpoint} lowSetpoint={tag.lowSetpoint} currentValue={isOffline ? undefined : tag.value} />
+          highSetpoint={tag.highSetpoint} lowSetpoint={tag.lowSetpoint} currentValue={tag.value} />
       )}
     </>
   );

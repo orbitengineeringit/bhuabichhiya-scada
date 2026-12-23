@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useScada, TagData } from '@/contexts/ScadaContext';
-import { Gauge, Droplets, Activity, Bell, Wifi, WifiOff, TrendingUp, CircleSlash } from 'lucide-react';
+import { Gauge, Droplets, Activity, Bell, TrendingUp } from 'lucide-react';
 import AlarmSettingsModal, { AlarmSettings } from './AlarmSettingsModal';
 import SensorTrendModal from './SensorTrendModal';
 import { Button } from '@/components/ui/button';
@@ -9,7 +9,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { useTagConnection } from '@/hooks/useTagConnection';
 
 interface OhtSensorCardProps {
   tag: TagData;
@@ -43,9 +42,6 @@ const OhtSensorCard: React.FC<OhtSensorCardProps> = ({ tag, index }) => {
     }
   }, [tag.value]);
 
-  // Single shared rule (see useTagConnection): 'connected' | 'inactive' | 'stale' | 'no-data'.
-  const connectionStatus = useTagConnection(tag);
-
   const handleAlarmSettingsSave = (settings: AlarmSettings) => {
     updateTagAlarmSettings('oht', tag.id, settings);
   };
@@ -64,42 +60,6 @@ const OhtSensorCard: React.FC<OhtSensorCardProps> = ({ tag, index }) => {
 
   const statusColor = getStatusColor();
 
-  // Get connection status badge
-  const getConnectionBadge = () => {
-    switch (connectionStatus) {
-      case 'connected':
-        return (
-          <span className="status-indicator status-active">
-            <Wifi className="w-3 h-3 text-success" />
-            <span className="text-success">Connected</span>
-          </span>
-        );
-      case 'inactive':
-        return (
-          <span className="status-indicator bg-sky-500/10 text-sky-500 border-sky-500/30">
-            <CircleSlash className="w-3 h-3" />
-            <span>Zero</span>
-          </span>
-        );
-      case 'stale':
-        return (
-          <span className="status-indicator bg-warning/10 text-warning border-warning/30 animate-pulse">
-            <CircleSlash className="w-3 h-3" />
-            <span>Stale</span>
-          </span>
-        );
-      case 'no-data':
-        return (
-          <span className="status-indicator bg-destructive/10 text-destructive border-destructive/30 animate-pulse">
-            <WifiOff className="w-3 h-3" />
-            <span>No Data</span>
-          </span>
-        );
-      default:
-        return null;
-    }
-  };
-
   const hasAlarmConfig = tag.alarmEnabled && (tag.highSetpoint !== undefined || tag.lowSetpoint !== undefined);
 
   return (
@@ -109,8 +69,6 @@ const OhtSensorCard: React.FC<OhtSensorCardProps> = ({ tag, index }) => {
           premium-card rounded-xl p-4 relative overflow-hidden cursor-pointer
           opacity-0 animate-fade-in transition-all duration-300
           hover:ring-2 hover:ring-primary/30 hover:shadow-lg
-          ${connectionStatus === 'no-data' ? 'border-destructive/50' : ''}
-          ${connectionStatus === 'stale' ? 'border-warning/50' : ''}
         `}
         style={{ animationDelay: `${index * 50}ms` }}
         onClick={() => setShowTrends(true)}
@@ -124,12 +82,8 @@ const OhtSensorCard: React.FC<OhtSensorCardProps> = ({ tag, index }) => {
         />
 
         <div className="relative z-10">
-          {/* Header with Connection Status and Alarm Bell */}
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-2">
-              {getConnectionBadge()}
-            </div>
-            
+          {/* Header with Trend and Alarm Controls */}
+          <div className="flex items-center justify-end mb-3">
             <div className="flex items-center gap-2">
               {/* Trend Button */}
               <Tooltip delayDuration={150}>
@@ -224,16 +178,8 @@ const OhtSensorCard: React.FC<OhtSensorCardProps> = ({ tag, index }) => {
             />
           </div>
 
-          {/* Timestamp and click hint */}
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              {connectionStatus === 'connected' && (
-                <div className="w-1.5 h-1.5 rounded-full bg-success pulse-live" />
-              )}
-              <span className="text-xs text-muted-foreground font-mono">
-                {tag.timestamp.toLocaleTimeString()}
-              </span>
-            </div>
+          {/* Click hint */}
+          <div className="flex items-center justify-end">
             <span className="text-xs text-muted-foreground/50">Click for trends</span>
           </div>
         </div>

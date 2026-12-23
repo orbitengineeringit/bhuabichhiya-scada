@@ -1,8 +1,7 @@
-import React, { memo, useEffect, useMemo, useState } from 'react';
+import React, { memo, useMemo } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useScada } from '@/contexts/ScadaContext';
 import { ConnectionState, getTagConnection } from '@/hooks/useTagConnection';
-import { summarizeTagGroup } from '@/components/tagFreshness';
 import { ShieldCheck, Wifi, Activity, Zap, Gauge, BarChart3 } from 'lucide-react';
 
 interface SystemHealthCardProps {
@@ -10,22 +9,15 @@ interface SystemHealthCardProps {
 }
 
 /**
- * System Health Card — Uses getTagConnection(t) !== 'no-data' with a 1s tick
- * and excludes notInstalled tags to determine which sensors are genuinely online vs offline.
+ * System Health Card — Uses getTagConnection(t) !== 'no-data'
+ * and excludes notInstalled tags to determine which sensors have received data.
  */
 
 const SystemHealthCard: React.FC<SystemHealthCardProps> = memo(({ section }) => {
   const { intakeTags, wtpTags } = useScada();
-  const [tick, setTick] = useState(0);
-
-  useEffect(() => {
-    const id = setInterval(() => setTick(t => (t + 1) % 1_000_000), 1000);
-    return () => clearInterval(id);
-  }, []);
 
   const tags = section === 'intake' ? intakeTags : wtpTags;
   const installedTags = useMemo(() => tags.filter(t => !t.notInstalled), [tags]);
-  const freshness = summarizeTagGroup(installedTags);
 
   const analog = installedTags.filter(t => t.sensorType === 'analog');
   const digital = installedTags.filter(t => t.sensorType === 'digital');
@@ -137,8 +129,7 @@ const SystemHealthCard: React.FC<SystemHealthCardProps> = memo(({ section }) => 
                 {healthPct.toFixed(0)}%
               </div>
               <div className="text-[10px] text-muted-foreground mt-0.5 font-medium">
-                {stats.totalOnline}/{stats.total}{' '}
-                {freshness.isStale ? 'Stale' : freshness.isZeroOnly ? 'Zero' : 'Online'}
+                {stats.totalOnline}/{stats.total} Sensors
               </div>
             </div>
 
@@ -179,9 +170,7 @@ const SystemHealthCard: React.FC<SystemHealthCardProps> = memo(({ section }) => 
                     ? 'bg-success'
                     : row.conn === 'inactive'
                       ? 'bg-sky-500'
-                      : row.conn === 'stale'
-                        ? 'bg-amber-500'
-                        : 'bg-muted-foreground/30';
+                      : 'bg-muted-foreground/30';
                 return (
                   <div key={i} className="flex items-center gap-2">
                     <div className="flex items-center gap-1 w-[70px] shrink-0">
@@ -193,11 +182,11 @@ const SystemHealthCard: React.FC<SystemHealthCardProps> = memo(({ section }) => 
                         className="h-full rounded-full transition-all duration-500"
                         style={{
                           width: row.online ? `${Math.max(pct, 1)}%` : '0%',
-                          backgroundColor: row.conn === 'stale' ? 'rgb(245 158 11)' : row.online ? row.color : 'hsl(var(--muted-foreground) / 0.2)',
+                          backgroundColor: row.online ? row.color : 'hsl(var(--muted-foreground) / 0.2)',
                         }}
                       />
                     </div>
-                    <span className={`text-[9px] font-mono font-bold tabular-nums w-[58px] text-right shrink-0 ${row.conn === 'stale' ? 'text-amber-500' : 'text-foreground'}`}>
+                    <span className="text-[9px] font-mono font-bold tabular-nums w-[58px] text-right shrink-0 text-foreground">
                       {row.online ? (
                         <>
                           {row.value.toFixed(1)} <span className="text-muted-foreground text-[8px]">{row.unit}</span>

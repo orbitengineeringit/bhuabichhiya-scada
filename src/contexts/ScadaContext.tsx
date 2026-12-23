@@ -5,7 +5,6 @@ import {
   ALL_OHT_SENSORS, INTAKE_SENSORS, WTP_SENSORS,
   BuaBicchiyaSensor,
 } from '@/config/buaBicchiyaSensors';
-import { DEFAULT_OFFLINE_AFTER_MS } from '@/hooks/useTagConnection';
 
 /** Get default setpoints based on instrument type and range */
 export const getDefaultSetpoints = (sensor: BuaBicchiyaSensor): { high: number | null; low: number | null } => {
@@ -79,13 +78,14 @@ export interface TagConfigRow {
 }
 
 /**
- * Pick the newest historian_logs row per (section, tag_id) within the freshness window.
+ * Pick the newest historian_logs row per (section, tag_id) within the optional age window.
+ * Defaults to no age limit so the last received value continues to display as normal.
  * Preserves explicit null rows so a newer fault/null blocks backfilling older values.
  */
 export const buildLatestHistorianMap = (
   rows: HistorianLogSnapshotRow[],
   nowMs: number = Date.now(),
-  maxAgeMs: number = DEFAULT_OFFLINE_AFTER_MS
+  maxAgeMs: number = Infinity
 ): Map<string, HistorianLogSnapshotRow> => {
   const latestByKey = new Map<string, { row: HistorianLogSnapshotRow; tsMs: number }>();
 
@@ -93,7 +93,7 @@ export const buildLatestHistorianMap = (
     if (!row.section || !row.tag_id) continue;
     const tsMs = new Date(row.timestamp).getTime();
     if (!Number.isFinite(tsMs)) continue;
-    if (nowMs - tsMs > maxAgeMs) continue;
+    if (Number.isFinite(maxAgeMs) && nowMs - tsMs > maxAgeMs) continue;
 
     const key = `${row.section}:${row.tag_id}`;
     const existing = latestByKey.get(key);
@@ -110,7 +110,7 @@ export const buildLatestHistorianMap = (
 };
 
 /**
- * Merge DB tag_config metadata and fresh historian_logs telemetry into tags without
+ * Merge DB tag_config metadata and historian_logs telemetry into tags without
  * overwriting any tag that already received live MQTT telemetry or a newer timestamp.
  */
 export const mergeConfigAndHistorianIntoTags = (
@@ -119,7 +119,7 @@ export const mergeConfigAndHistorianIntoTags = (
   tagConfigs: TagConfigRow[],
   latestHistorianMap: Map<string, HistorianLogSnapshotRow>,
   nowMs: number = Date.now(),
-  maxAgeMs: number = DEFAULT_OFFLINE_AFTER_MS
+  maxAgeMs: number = Infinity
 ): TagData[] => {
   const configs = tagConfigs.filter(t => t.section === section);
 
@@ -145,7 +145,7 @@ export const mergeConfigAndHistorianIntoTags = (
 
     const numericValue = Number(row.value);
     const rowMs = new Date(row.timestamp).getTime();
-    if (!Number.isFinite(numericValue) || !Number.isFinite(rowMs) || nowMs - rowMs > maxAgeMs) {
+    if (!Number.isFinite(numericValue) || !Number.isFinite(rowMs) || (Number.isFinite(maxAgeMs) && nowMs - rowMs > maxAgeMs)) {
       return withConfig;
     }
 
@@ -224,16 +224,14 @@ export const ScadaProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   useEffect(() => {
     const loadConfig = async () => {
       try {
-        const cutoffIso = new Date(Date.now() - DEFAULT_OFFLINE_AFTER_MS).toISOString();
         const [plantResult, tagResult, historianResult] = await Promise.all([
           supabase.from('plant_config').select('id, plant_name').limit(1).maybeSingle(),
           supabase.from('tag_config').select('*'),
           supabase
             .from('historian_logs')
             .select('section, tag_id, value, timestamp')
-            .gte('timestamp', cutoffIso)
             .order('timestamp', { ascending: false })
-            .limit(500),
+            .limit(1000),
         ]);
         if (plantResult.data) setPlantNameState(plantResult.data.plant_name);
         if (historianResult.error) {
@@ -272,8 +270,7 @@ export const ScadaProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         const hydrationNowMs = Date.now();
         const latestHistorianMap = buildLatestHistorianMap(
           historianResult.data || [],
-          hydrationNowMs,
-          DEFAULT_OFFLINE_AFTER_MS
+          hydrationNowMs
         );
 
         setIntakeTags(prev =>
