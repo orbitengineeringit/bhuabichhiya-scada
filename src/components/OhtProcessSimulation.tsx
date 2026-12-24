@@ -116,6 +116,19 @@ const OhtProcessSimulation: React.FC<OhtProcessSimulationProps> = ({ sensors, ta
   const totalizerSensor = sensors.find(s => s.instrumentType === 'totalizer');
   const totTag = totalizerSensor ? tags.find(t => t.id === totalizerSensor.id) : null;
 
+  // FCV is ON (open/direct) whenever this OHT has received any SCADA data; OFF only when zero data exists for this OHT.
+  const hasOhtData = sensors
+    .filter(s => !s.notInstalled)
+    .some(s => {
+      const tag = tags.find(t => t.id === s.id);
+      if (!tag) return false;
+      if (tag.lastDataTime) {
+        const ms = new Date(tag.lastDataTime).getTime();
+        if (Number.isFinite(ms)) return true;
+      }
+      return tag.source === 'mqtt' || tag.source === 'historian' || tag.status === 'connected';
+    });
+
   const ptVal = ptTag?.value ?? 0;
   const fInVal = fInTag?.value ?? 0;
   const fOutVal = fOutInstalled ? (fOutTag?.value ?? 0) : 0;
@@ -404,9 +417,195 @@ const OhtProcessSimulation: React.FC<OhtProcessSimulationProps> = ({ sensors, ta
 
           {/* INSTRUMENTS */}
 
+          {/* FCV (Flow Control Valve) on Inlet Pipe - Left of Flow IN */}
+          {(() => {
+            const fcvX = 275;
+            const fcvY = pillarY + pillarH;
+            const fcvOn = hasOhtData;
+            const accent = fcvOn ? 'hsl(var(--success))' : 'hsl(var(--destructive))';
+            const bodyStroke = fcvOn ? '#10b981' : '#ef4444';
+            const domeFill = fcvOn ? 'hsl(142 71% 45% / 0.16)' : 'hsl(0 84% 60% / 0.12)';
+
+            return (
+              <g className="transition-all duration-500">
+                {/* FCV Label */}
+                <text
+                  x={fcvX}
+                  y={fcvY - 108}
+                  textAnchor="middle"
+                  fontSize="17"
+                  fontWeight="900"
+                  fill="hsl(var(--foreground))"
+                  letterSpacing="0.8px"
+                >
+                  FCV
+                </text>
+
+                {/* Actuator Diaphragm Dome */}
+                <path
+                  d={`M ${fcvX - 34} ${fcvY - 72} Q ${fcvX - 34} ${fcvY - 98} ${fcvX} ${fcvY - 98} Q ${fcvX + 34} ${fcvY - 98} ${fcvX + 34} ${fcvY - 72} Z`}
+                  fill={domeFill}
+                  stroke={bodyStroke}
+                  strokeWidth="2"
+                  className="transition-all duration-500"
+                />
+                <rect
+                  x={fcvX - 36}
+                  y={fcvY - 73}
+                  width={72}
+                  height={10}
+                  rx={3}
+                  fill="#475569"
+                  stroke="#334155"
+                  strokeWidth="1.5"
+                />
+
+                {/* Status LED on Actuator */}
+                {fcvOn && (
+                  <circle cx={fcvX} cy={fcvY - 84} r="8" fill="#10b981" opacity="0.28">
+                    <animate attributeName="r" values="6;10;6" dur="2s" repeatCount="indefinite" />
+                    <animate attributeName="opacity" values="0.35;0.1;0.35" dur="2s" repeatCount="indefinite" />
+                  </circle>
+                )}
+                <circle
+                  cx={fcvX}
+                  cy={fcvY - 84}
+                  r="4.5"
+                  fill={accent}
+                  stroke="hsl(var(--card))"
+                  strokeWidth="1.5"
+                  className="transition-colors duration-500"
+                />
+
+                {/* Valve Stem & Yoke */}
+                <rect x={fcvX - 14} y={fcvY - 63} width={28} height={8} rx={2} fill="#64748b" stroke="#334155" strokeWidth="1" />
+                <rect x={fcvX - 5} y={fcvY - 55} width={10} height={35} fill="#94a3b8" stroke="#475569" strokeWidth="1.5" />
+                <rect x={fcvX - 12} y={fcvY - 36} width={24} height={6} rx={2} fill="#475569" />
+
+                {/* Left & Right Pipe Flanges */}
+                <rect x={fcvX - 37} y={fcvY - 17} width={9} height={34} rx={2} fill="#475569" stroke="#1e293b" strokeWidth="1.5" />
+                <rect x={fcvX + 28} y={fcvY - 17} width={9} height={34} rx={2} fill="#475569" stroke="#1e293b" strokeWidth="1.5" />
+                {/* Flange Bolts */}
+                <circle cx={fcvX - 32.5} cy={fcvY - 11} r="1.5" fill="#cbd5e1" />
+                <circle cx={fcvX - 32.5} cy={fcvY + 11} r="1.5" fill="#cbd5e1" />
+                <circle cx={fcvX + 32.5} cy={fcvY - 11} r="1.5" fill="#cbd5e1" />
+                <circle cx={fcvX + 32.5} cy={fcvY + 11} r="1.5" fill="#cbd5e1" />
+
+                {/* Main Valve Body */}
+                <rect
+                  x={fcvX - 28}
+                  y={fcvY - 21}
+                  width={56}
+                  height={42}
+                  rx={8}
+                  fill="hsl(var(--card))"
+                  stroke={bodyStroke}
+                  strokeWidth="2.5"
+                  className="transition-all duration-500"
+                />
+
+                {/* Valve Throat / Passage */}
+                <rect
+                  x={fcvX - 22}
+                  y={fcvY - 11}
+                  width={44}
+                  height={22}
+                  rx={4}
+                  fill={fcvOn ? 'hsl(199 89% 48% / 0.18)' : 'hsl(0 84% 60% / 0.12)'}
+                  stroke={fcvOn ? 'hsl(199 89% 48% / 0.5)' : 'hsl(0 84% 60% / 0.45)'}
+                  strokeWidth="1"
+                  className="transition-all duration-500"
+                />
+
+                {fcvOn ? (
+                  <g>
+                    {/* Open passage animated flow */}
+                    <line
+                      x1={fcvX - 18}
+                      y1={fcvY}
+                      x2={fcvX + 18}
+                      y2={fcvY}
+                      stroke="#10b981"
+                      strokeWidth="3.5"
+                      strokeLinecap="round"
+                      strokeDasharray="6 6"
+                    >
+                      <animate attributeName="stroke-dashoffset" from="12" to="0" dur="0.9s" repeatCount="indefinite" calcMode="linear" />
+                    </line>
+                    {/* Direction chevron */}
+                    <path
+                      d={`M ${fcvX + 10} ${fcvY - 5} L ${fcvX + 17} ${fcvY} L ${fcvX + 10} ${fcvY + 5}`}
+                      fill="none"
+                      stroke="#10b981"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </g>
+                ) : (
+                  <g>
+                    {/* Closed gate blocking throat */}
+                    <rect
+                      x={fcvX - 4}
+                      y={fcvY - 14}
+                      width={8}
+                      height={28}
+                      rx={2}
+                      fill="#ef4444"
+                      stroke="#991b1b"
+                      strokeWidth="1"
+                    />
+                    <line
+                      x1={fcvX - 12}
+                      y1={fcvY - 7}
+                      x2={fcvX + 12}
+                      y2={fcvY + 7}
+                      stroke="#ef4444"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      opacity="0.7"
+                    />
+                  </g>
+                )}
+
+                {/* Status Pill Badge below valve */}
+                <g transform={`translate(${fcvX}, ${fcvY + 46})`}>
+                  <rect
+                    x={-44}
+                    y={-12}
+                    width={88}
+                    height={24}
+                    rx={12}
+                    fill={fcvOn ? 'hsl(142 71% 45% / 0.14)' : 'hsl(0 84% 60% / 0.14)'}
+                    stroke={bodyStroke}
+                    strokeWidth="1.5"
+                    className="transition-all duration-500"
+                  />
+                  <circle cx={-28} cy={0} r={3.5} fill={accent}>
+                    {fcvOn && (
+                      <animate attributeName="opacity" values="1;0.4;1" dur="1.8s" repeatCount="indefinite" />
+                    )}
+                  </circle>
+                  <text
+                    x={6}
+                    y={4}
+                    textAnchor="middle"
+                    fontSize="10.5"
+                    fontWeight="800"
+                    fill={accent}
+                    fontFamily="ui-monospace, monospace"
+                    letterSpacing="0.5px"
+                  >
+                    {fcvOn ? 'ON · OPEN' : 'OFF · SHUT'}
+                  </text>
+                </g>
+              </g>
+            );
+          })()}
+
           {/* Flow IN METER (On the inlet pipe) */}
           {(() => {
-            const efmX = 300;
+            const efmX = 455;
             const efmY = pillarY + pillarH;
             const hTop = efmY - 120;
             const hW = 110, hH = 65, nW = 28;
@@ -443,11 +642,11 @@ const OhtProcessSimulation: React.FC<OhtProcessSimulationProps> = ({ sensors, ta
             );
           })()}
 
-          {/* Pressure Meter on Inlet (PT) - Left side on inlet pipe */}
+          {/* Pressure Meter on Inlet (PT) - Shifted right */}
           <g>
-            <path d={`M 500 ${pillarY + pillarH} L 500 ${pillarY + pillarH - 40}`} fill="none" stroke="#475569" strokeWidth="6" />
-            <circle cx={500} cy={pillarY + pillarH} r="6" fill="#475569" />
-            <CircularGauge cx={500} cy={pillarY + pillarH - 100} r={55} value={ptVal} min={0} max={10} label="PT Inlet" unit="Bar" />
+            <path d={`M 645 ${pillarY + pillarH} L 645 ${pillarY + pillarH - 40}`} fill="none" stroke="#475569" strokeWidth="6" />
+            <circle cx={645} cy={pillarY + pillarH} r="6" fill="#475569" />
+            <CircularGauge cx={645} cy={pillarY + pillarH - 100} r={55} value={ptVal} min={0} max={10} label="PT Inlet" unit="Bar" />
           </g>
 
         </svg>
