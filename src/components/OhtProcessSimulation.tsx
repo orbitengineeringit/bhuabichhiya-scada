@@ -569,21 +569,6 @@ const OhtProcessSimulation: React.FC<OhtProcessSimulationProps> = ({ sensors, ta
                   {/* Top specular sheen */}
                   <path d={pilotLoopPath} fill="none" stroke="#f8fafc" strokeWidth="0.9" strokeLinecap="round" strokeLinejoin="round" opacity="0.65" />
 
-                  {/* Animated pilot pressure shimmer when ON */}
-                  {fcvOn && (
-                    <path
-                      d={pilotLoopPath}
-                      fill="none"
-                      stroke="#38bdf8"
-                      strokeWidth="2.4"
-                      strokeLinecap="round"
-                      strokeDasharray="10 18"
-                      opacity="0.8"
-                    >
-                      <animate attributeName="stroke-dashoffset" from="28" to="0" dur="1.4s" repeatCount="indefinite" calcMode="linear" />
-                    </path>
-                  )}
-
                   {/* Left & Right Compression Hex Fittings on Body Ports */}
                   <rect x={fcvX - 35} y={fcvY - 16} width={8} height={7} rx={1} fill="#cbd5e1" stroke="#475569" strokeWidth="0.9" />
                   <rect x={fcvX + 27} y={fcvY - 16} width={8} height={7} rx={1} fill="#cbd5e1" stroke="#475569" strokeWidth="0.9" />
@@ -658,32 +643,8 @@ const OhtProcessSimulation: React.FC<OhtProcessSimulationProps> = ({ sensors, ta
                   />
                 </g>
 
-                {/* Flange Throat Flow / Shut Indicator */}
-                {fcvOn ? (
-                  <g>
-                    <line
-                      x1={fcvX - 34}
-                      y1={fcvY}
-                      x2={fcvX + 34}
-                      y2={fcvY}
-                      stroke="#67e8f9"
-                      strokeWidth="3.5"
-                      strokeLinecap="round"
-                      strokeDasharray="7 8"
-                      opacity="0.95"
-                    >
-                      <animate attributeName="stroke-dashoffset" from="15" to="0" dur="0.85s" repeatCount="indefinite" calcMode="linear" />
-                    </line>
-                    <path
-                      d={`M ${fcvX + 14} ${fcvY - 5} L ${fcvX + 21} ${fcvY} L ${fcvX + 14} ${fcvY + 5}`}
-                      fill="none"
-                      stroke="#a5f3fc"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </g>
-                ) : (
+                {/* Shut Indicator when OFF */}
+                {!fcvOn && (
                   <g>
                     {/* Crisp red shut indicator bar across throat */}
                     <rect
