@@ -250,6 +250,38 @@ const OhtProcessSimulation: React.FC<OhtProcessSimulationProps> = ({ sensors, ta
               <stop offset="100%" stopColor="#64748b" />
             </linearGradient>
 
+            {/* FCV Realistic Industrial Gradients */}
+            <linearGradient id="fcv-blue-body" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#38bdf8" />
+              <stop offset="28%" stopColor="#0ea5e9" />
+              <stop offset="68%" stopColor="#0284c7" />
+              <stop offset="100%" stopColor="#0369a1" />
+            </linearGradient>
+            <linearGradient id="fcv-blue-flange" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#7dd3fc" />
+              <stop offset="25%" stopColor="#0ea5e9" />
+              <stop offset="75%" stopColor="#0284c7" />
+              <stop offset="100%" stopColor="#075985" />
+            </linearGradient>
+            <linearGradient id="fcv-blue-dome" x1="0.2" y1="0" x2="0.8" y2="1">
+              <stop offset="0%" stopColor="#bae6fd" />
+              <stop offset="35%" stopColor="#0ea5e9" />
+              <stop offset="80%" stopColor="#0284c7" />
+              <stop offset="100%" stopColor="#075985" />
+            </linearGradient>
+            <linearGradient id="fcv-ss-tube" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#f8fafc" />
+              <stop offset="40%" stopColor="#cbd5e1" />
+              <stop offset="75%" stopColor="#94a3b8" />
+              <stop offset="100%" stopColor="#64748b" />
+            </linearGradient>
+            <linearGradient id="fcv-solenoid-coil" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stopColor="#374151" />
+              <stop offset="30%" stopColor="#1f2937" />
+              <stop offset="75%" stopColor="#111827" />
+              <stop offset="100%" stopColor="#030712" />
+            </linearGradient>
+
             <clipPath id="tank-clip">
               {/* Contains main cylinder + bottom cone for water fill clipping */}
               <rect x={tcx - tw / 2} y={ty} width={tw} height={th - 50} />
@@ -417,21 +449,21 @@ const OhtProcessSimulation: React.FC<OhtProcessSimulationProps> = ({ sensors, ta
 
           {/* INSTRUMENTS */}
 
-          {/* FCV (Flow Control Valve) on Inlet Pipe - Left of Flow IN */}
+          {/* FCV (Realistic Hydraulic Diaphragm Flow Control Valve) on Inlet Pipe - Left of Flow IN */}
           {(() => {
             const fcvX = 275;
             const fcvY = pillarY + pillarH;
             const fcvOn = hasOhtData;
             const accent = fcvOn ? 'hsl(var(--success))' : 'hsl(var(--destructive))';
-            const bodyStroke = fcvOn ? '#10b981' : '#ef4444';
-            const domeFill = fcvOn ? 'hsl(142 71% 45% / 0.16)' : 'hsl(0 84% 60% / 0.12)';
+            const statusStroke = fcvOn ? '#10b981' : '#ef4444';
+            const pilotLoopPath = `M ${fcvX - 31} ${fcvY - 12} L ${fcvX - 31} ${fcvY - 62} Q ${fcvX - 31} ${fcvY - 82} ${fcvX - 10} ${fcvY - 82} L ${fcvX + 12} ${fcvY - 82} Q ${fcvX + 32} ${fcvY - 82} ${fcvX + 32} ${fcvY - 62} L ${fcvX + 32} ${fcvY - 12}`;
 
             return (
               <g className="transition-all duration-500">
                 {/* FCV Label */}
                 <text
                   x={fcvX}
-                  y={fcvY - 108}
+                  y={fcvY - 126}
                   textAnchor="middle"
                   fontSize="17"
                   fontWeight="900"
@@ -441,102 +473,211 @@ const OhtProcessSimulation: React.FC<OhtProcessSimulationProps> = ({ sensors, ta
                   FCV
                 </text>
 
-                {/* Actuator Diaphragm Dome */}
+                {/* Subtle drop shadow under valve body */}
+                <ellipse cx={fcvX} cy={fcvY + 23} rx={44} ry={5} fill="#0f172a" opacity="0.2" />
+
+                {/* Contoured Y-pattern / Curved Globe Chamber */}
                 <path
-                  d={`M ${fcvX - 34} ${fcvY - 72} Q ${fcvX - 34} ${fcvY - 98} ${fcvX} ${fcvY - 98} Q ${fcvX + 34} ${fcvY - 98} ${fcvX + 34} ${fcvY - 72} Z`}
-                  fill={domeFill}
-                  stroke={bodyStroke}
+                  d={`M ${fcvX - 42} ${fcvY - 14}
+                      C ${fcvX - 28} ${fcvY - 14}, ${fcvX - 24} ${fcvY - 26}, ${fcvX - 18} ${fcvY - 26}
+                      L ${fcvX + 18} ${fcvY - 26}
+                      C ${fcvX + 24} ${fcvY - 26}, ${fcvX + 28} ${fcvY - 14}, ${fcvX + 42} ${fcvY - 14}
+                      L ${fcvX + 42} ${fcvY + 14}
+                      C ${fcvX + 26} ${fcvY + 14}, ${fcvX + 22} ${fcvY + 22}, ${fcvX + 6} ${fcvY + 22}
+                      L ${fcvX - 6} ${fcvY + 22}
+                      C ${fcvX - 22} ${fcvY + 22}, ${fcvX - 26} ${fcvY + 14}, ${fcvX - 42} ${fcvY + 14} Z`}
+                  fill="url(#fcv-blue-body)"
+                  stroke="#075985"
+                  strokeWidth="1.5"
+                />
+                {/* Specular highlight along upper body contour */}
+                <path
+                  d={`M ${fcvX - 32} ${fcvY - 10} Q ${fcvX} ${fcvY - 17} ${fcvX + 32} ${fcvY - 10}`}
+                  fill="none"
+                  stroke="#bae6fd"
                   strokeWidth="2"
-                  className="transition-all duration-500"
+                  strokeLinecap="round"
+                  opacity="0.45"
                 />
-                <rect
-                  x={fcvX - 36}
-                  y={fcvY - 73}
-                  width={72}
-                  height={10}
-                  rx={3}
-                  fill="#475569"
-                  stroke="#334155"
+
+                {/* Left & Right Wide Circular Bolted Flanges */}
+                <g>
+                  {/* Left Flange */}
+                  <rect x={fcvX - 52} y={fcvY - 21} width={11} height={42} rx={3} fill="url(#fcv-blue-flange)" stroke="#075985" strokeWidth="1.5" />
+                  <rect x={fcvX - 49} y={fcvY - 18} width={2.5} height={36} rx={1} fill="#bae6fd" opacity="0.4" />
+                  {/* Left Hex Bolts & Nuts */}
+                  {[-15, -5, 5, 15].map((dy, idx) => (
+                    <g key={`lb-${idx}`}>
+                      <rect x={fcvX - 55} y={fcvY + dy - 2.2} width={4} height={4.4} rx={0.8} fill="#cbd5e1" stroke="#475569" strokeWidth="0.7" />
+                      <rect x={fcvX - 41} y={fcvY + dy - 2.2} width={3.5} height={4.4} rx={0.8} fill="#94a3b8" stroke="#475569" strokeWidth="0.7" />
+                    </g>
+                  ))}
+
+                  {/* Right Flange */}
+                  <rect x={fcvX + 41} y={fcvY - 21} width={11} height={42} rx={3} fill="url(#fcv-blue-flange)" stroke="#075985" strokeWidth="1.5" />
+                  <rect x={fcvX + 43.5} y={fcvY - 18} width={2.5} height={36} rx={1} fill="#bae6fd" opacity="0.4" />
+                  {/* Right Hex Bolts & Nuts */}
+                  {[-15, -5, 5, 15].map((dy, idx) => (
+                    <g key={`rb-${idx}`}>
+                      <rect x={fcvX + 51} y={fcvY + dy - 2.2} width={4} height={4.4} rx={0.8} fill="#cbd5e1" stroke="#475569" strokeWidth="0.7" />
+                      <rect x={fcvX + 37.5} y={fcvY + dy - 2.2} width={3.5} height={4.4} rx={0.8} fill="#94a3b8" stroke="#475569" strokeWidth="0.7" />
+                    </g>
+                  ))}
+                </g>
+
+                {/* Wide Flat Rectangular-Chamfered Bolted Bonnet Flange */}
+                <polygon
+                  points={`${fcvX - 28},${fcvY - 34} ${fcvX + 28},${fcvY - 34} ${fcvX + 31},${fcvY - 28} ${fcvX + 28},${fcvY - 24} ${fcvX - 28},${fcvY - 24} ${fcvX - 31},${fcvY - 28}`}
+                  fill="url(#fcv-blue-flange)"
+                  stroke="#075985"
+                  strokeWidth="1.4"
+                />
+                {/* 4 Visible Corner Hex Bolts on Bonnet Flange */}
+                {[-23, -10, 10, 23].map((dx, idx) => (
+                  <g key={`bb-${idx}`}>
+                    <rect x={fcvX + dx - 3} y={fcvY - 37.5} width={6} height={3.5} rx={0.8} fill="#e2e8f0" stroke="#475569" strokeWidth="0.8" />
+                    <rect x={fcvX + dx - 2.5} y={fcvY - 24} width={5} height={2.5} rx={0.6} fill="#94a3b8" stroke="#475569" strokeWidth="0.7" />
+                  </g>
+                ))}
+
+                {/* Domed Circular Diaphragm Cover (Bonnet) */}
+                <path
+                  d={`M ${fcvX - 25} ${fcvY - 34}
+                      C ${fcvX - 25} ${fcvY - 58}, ${fcvX - 13} ${fcvY - 66}, ${fcvX} ${fcvY - 66}
+                      C ${fcvX + 13} ${fcvY - 66}, ${fcvX + 25} ${fcvY - 58}, ${fcvX + 25} ${fcvY - 34} Z`}
+                  fill="url(#fcv-blue-dome)"
+                  stroke="#075985"
                   strokeWidth="1.5"
                 />
-
-                {/* Status LED on Actuator */}
-                {fcvOn && (
-                  <circle cx={fcvX} cy={fcvY - 84} r="8" fill="#10b981" opacity="0.28">
-                    <animate attributeName="r" values="6;10;6" dur="2s" repeatCount="indefinite" />
-                    <animate attributeName="opacity" values="0.35;0.1;0.35" dur="2s" repeatCount="indefinite" />
-                  </circle>
-                )}
-                <circle
-                  cx={fcvX}
-                  cy={fcvY - 84}
-                  r="4.5"
-                  fill={accent}
-                  stroke="hsl(var(--card))"
-                  strokeWidth="1.5"
-                  className="transition-colors duration-500"
+                {/* Bonnet casting rim & concentric highlight */}
+                <path
+                  d={`M ${fcvX - 17} ${fcvY - 40} C ${fcvX - 16} ${fcvY - 54}, ${fcvX - 8} ${fcvY - 60}, ${fcvX} ${fcvY - 60}`}
+                  fill="none"
+                  stroke="#e0f2fe"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  opacity="0.55"
                 />
+                <rect x={fcvX - 7} y={fcvY - 70} width={14} height={5} rx={1.5} fill="#0284c7" stroke="#075985" strokeWidth="1" />
 
-                {/* Valve Stem & Yoke */}
-                <rect x={fcvX - 14} y={fcvY - 63} width={28} height={8} rx={2} fill="#64748b" stroke="#334155" strokeWidth="1" />
-                <rect x={fcvX - 5} y={fcvY - 55} width={10} height={35} fill="#94a3b8" stroke="#475569" strokeWidth="1.5" />
-                <rect x={fcvX - 12} y={fcvY - 36} width={24} height={6} rx={2} fill="#475569" />
+                {/* Brushed Stainless Steel Pilot Tubing Loop */}
+                <g>
+                  {/* Outer dark edge */}
+                  <path d={pilotLoopPath} fill="none" stroke="#475569" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
+                  {/* Metallic stainless tube */}
+                  <path d={pilotLoopPath} fill="none" stroke="url(#fcv-ss-tube)" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+                  {/* Top specular sheen */}
+                  <path d={pilotLoopPath} fill="none" stroke="#f8fafc" strokeWidth="0.9" strokeLinecap="round" strokeLinejoin="round" opacity="0.65" />
 
-                {/* Left & Right Pipe Flanges */}
-                <rect x={fcvX - 37} y={fcvY - 17} width={9} height={34} rx={2} fill="#475569" stroke="#1e293b" strokeWidth="1.5" />
-                <rect x={fcvX + 28} y={fcvY - 17} width={9} height={34} rx={2} fill="#475569" stroke="#1e293b" strokeWidth="1.5" />
-                {/* Flange Bolts */}
-                <circle cx={fcvX - 32.5} cy={fcvY - 11} r="1.5" fill="#cbd5e1" />
-                <circle cx={fcvX - 32.5} cy={fcvY + 11} r="1.5" fill="#cbd5e1" />
-                <circle cx={fcvX + 32.5} cy={fcvY - 11} r="1.5" fill="#cbd5e1" />
-                <circle cx={fcvX + 32.5} cy={fcvY + 11} r="1.5" fill="#cbd5e1" />
+                  {/* Animated pilot pressure shimmer when ON */}
+                  {fcvOn && (
+                    <path
+                      d={pilotLoopPath}
+                      fill="none"
+                      stroke="#38bdf8"
+                      strokeWidth="2.4"
+                      strokeLinecap="round"
+                      strokeDasharray="10 18"
+                      opacity="0.8"
+                    >
+                      <animate attributeName="stroke-dashoffset" from="28" to="0" dur="1.4s" repeatCount="indefinite" calcMode="linear" />
+                    </path>
+                  )}
 
-                {/* Main Valve Body */}
-                <rect
-                  x={fcvX - 28}
-                  y={fcvY - 21}
-                  width={56}
-                  height={42}
-                  rx={8}
-                  fill="hsl(var(--card))"
-                  stroke={bodyStroke}
-                  strokeWidth="2.5"
-                  className="transition-all duration-500"
-                />
+                  {/* Left & Right Compression Hex Fittings on Body Ports */}
+                  <rect x={fcvX - 35} y={fcvY - 16} width={8} height={7} rx={1} fill="#cbd5e1" stroke="#475569" strokeWidth="0.9" />
+                  <rect x={fcvX + 27} y={fcvY - 16} width={8} height={7} rx={1} fill="#cbd5e1" stroke="#475569" strokeWidth="0.9" />
 
-                {/* Valve Throat / Passage */}
-                <rect
-                  x={fcvX - 22}
-                  y={fcvY - 11}
-                  width={44}
-                  height={22}
-                  rx={4}
-                  fill={fcvOn ? 'hsl(199 89% 48% / 0.18)' : 'hsl(0 84% 60% / 0.12)'}
-                  stroke={fcvOn ? 'hsl(199 89% 48% / 0.5)' : 'hsl(0 84% 60% / 0.45)'}
-                  strokeWidth="1"
-                  className="transition-all duration-500"
-                />
+                  {/* Center T-Fitting / Inline Check Union atop Bonnet Dome */}
+                  <rect x={fcvX - 5} y={fcvY - 82} width={10} height={13} rx={1.5} fill="#cbd5e1" stroke="#475569" strokeWidth="1" />
+                  <rect x={fcvX - 10} y={fcvY - 86} width={20} height={8} rx={1.5} fill="#e2e8f0" stroke="#475569" strokeWidth="1" />
+                  <line x1={fcvX - 4} y1={fcvY - 86} x2={fcvX - 4} y2={fcvY - 78} stroke="#64748b" strokeWidth="0.8" />
+                  <line x1={fcvX + 4} y1={fcvY - 86} x2={fcvX + 4} y2={fcvY - 78} stroke="#64748b" strokeWidth="0.8" />
 
+                  {/* Compact Metallic Needle / Isolation Valve with T-handle on Left Tubing Shoulder */}
+                  <g transform={`translate(${fcvX - 24}, ${fcvY - 80})`}>
+                    <rect x={-4} y={-4} width={8} height={8} rx={1.5} fill="#94a3b8" stroke="#475569" strokeWidth="0.9" />
+                    <rect x={-1.5} y={-10} width={3} height={6} fill="#cbd5e1" stroke="#475569" strokeWidth="0.7" />
+                    <rect x={-7} y={-12} width={14} height={3} rx={1.2} fill="#64748b" stroke="#334155" strokeWidth="0.8" />
+                  </g>
+                </g>
+
+                {/* Compact Matte Black Solenoid Pilot Actuator (NO text/logo/QR) */}
+                <g>
+                  {/* Stainless/Brass Hex Pilot Block */}
+                  <rect x={fcvX + 16} y={fcvY - 86} width={13} height={8} rx={1.5} fill="#cbd5e1" stroke="#475569" strokeWidth="0.9" />
+                  <rect x={fcvX + 19} y={fcvY - 91} width={7} height={6} rx={1} fill="#94a3b8" stroke="#475569" strokeWidth="0.8" />
+
+                  {/* Neat, subtle red & black wire leads tucked toward bonnet edge */}
+                  <path
+                    d={`M ${fcvX + 17} ${fcvY - 94} Q ${fcvX + 9} ${fcvY - 89} ${fcvX + 11} ${fcvY - 68}`}
+                    fill="none"
+                    stroke="#dc2626"
+                    strokeWidth="1.2"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d={`M ${fcvX + 19} ${fcvY - 93} Q ${fcvX + 12} ${fcvY - 87} ${fcvX + 13} ${fcvY - 68}`}
+                    fill="none"
+                    stroke="#1e293b"
+                    strokeWidth="1.2"
+                    strokeLinecap="round"
+                  />
+
+                  {/* Black Matte Solenoid Coil */}
+                  <rect
+                    x={fcvX + 12}
+                    y={fcvY - 114}
+                    width={21}
+                    height={23}
+                    rx={3}
+                    fill="url(#fcv-solenoid-coil)"
+                    stroke="#030712"
+                    strokeWidth="1.2"
+                  />
+                  {/* Crisp top rim highlight */}
+                  <line x1={fcvX + 14} y1={fcvY - 112} x2={fcvX + 31} y2={fcvY - 112} stroke="#6b7280" strokeWidth="1" strokeLinecap="round" opacity="0.7" />
+                  {/* Metallic top plunger nut */}
+                  <rect x={fcvX + 18.5} y={fcvY - 118} width={8} height={4} rx={1} fill="#cbd5e1" stroke="#475569" strokeWidth="0.8" />
+
+                  {/* Solenoid Cap Status LED */}
+                  {fcvOn && (
+                    <circle cx={fcvX + 22.5} cy={fcvY - 103} r="6.5" fill="#10b981" opacity="0.32">
+                      <animate attributeName="r" values="4.5;8;4.5" dur="1.8s" repeatCount="indefinite" />
+                      <animate attributeName="opacity" values="0.45;0.12;0.45" dur="1.8s" repeatCount="indefinite" />
+                    </circle>
+                  )}
+                  <circle
+                    cx={fcvX + 22.5}
+                    cy={fcvY - 103}
+                    r="3.2"
+                    fill={accent}
+                    stroke="#111827"
+                    strokeWidth="1"
+                    className="transition-colors duration-500"
+                  />
+                </g>
+
+                {/* Flange Throat Flow / Shut Indicator */}
                 {fcvOn ? (
                   <g>
-                    {/* Open passage animated flow */}
                     <line
-                      x1={fcvX - 18}
+                      x1={fcvX - 34}
                       y1={fcvY}
-                      x2={fcvX + 18}
+                      x2={fcvX + 34}
                       y2={fcvY}
-                      stroke="#10b981"
+                      stroke="#67e8f9"
                       strokeWidth="3.5"
                       strokeLinecap="round"
-                      strokeDasharray="6 6"
+                      strokeDasharray="7 8"
+                      opacity="0.95"
                     >
-                      <animate attributeName="stroke-dashoffset" from="12" to="0" dur="0.9s" repeatCount="indefinite" calcMode="linear" />
+                      <animate attributeName="stroke-dashoffset" from="15" to="0" dur="0.85s" repeatCount="indefinite" calcMode="linear" />
                     </line>
-                    {/* Direction chevron */}
                     <path
-                      d={`M ${fcvX + 10} ${fcvY - 5} L ${fcvX + 17} ${fcvY} L ${fcvX + 10} ${fcvY + 5}`}
+                      d={`M ${fcvX + 14} ${fcvY - 5} L ${fcvX + 21} ${fcvY} L ${fcvX + 14} ${fcvY + 5}`}
                       fill="none"
-                      stroke="#10b981"
+                      stroke="#a5f3fc"
                       strokeWidth="2"
                       strokeLinecap="round"
                       strokeLinejoin="round"
@@ -544,7 +685,7 @@ const OhtProcessSimulation: React.FC<OhtProcessSimulationProps> = ({ sensors, ta
                   </g>
                 ) : (
                   <g>
-                    {/* Closed gate blocking throat */}
+                    {/* Crisp red shut indicator bar across throat */}
                     <rect
                       x={fcvX - 4}
                       y={fcvY - 14}
@@ -553,17 +694,16 @@ const OhtProcessSimulation: React.FC<OhtProcessSimulationProps> = ({ sensors, ta
                       rx={2}
                       fill="#ef4444"
                       stroke="#991b1b"
-                      strokeWidth="1"
+                      strokeWidth="1.2"
                     />
                     <line
-                      x1={fcvX - 12}
+                      x1={fcvX - 11}
                       y1={fcvY - 7}
-                      x2={fcvX + 12}
+                      x2={fcvX + 11}
                       y2={fcvY + 7}
-                      stroke="#ef4444"
+                      stroke="#fca5a5"
                       strokeWidth="2"
                       strokeLinecap="round"
-                      opacity="0.7"
                     />
                   </g>
                 )}
@@ -571,17 +711,17 @@ const OhtProcessSimulation: React.FC<OhtProcessSimulationProps> = ({ sensors, ta
                 {/* Status Pill Badge below valve */}
                 <g transform={`translate(${fcvX}, ${fcvY + 46})`}>
                   <rect
-                    x={-44}
+                    x={-45}
                     y={-12}
-                    width={88}
+                    width={90}
                     height={24}
                     rx={12}
                     fill={fcvOn ? 'hsl(142 71% 45% / 0.14)' : 'hsl(0 84% 60% / 0.14)'}
-                    stroke={bodyStroke}
+                    stroke={statusStroke}
                     strokeWidth="1.5"
                     className="transition-all duration-500"
                   />
-                  <circle cx={-28} cy={0} r={3.5} fill={accent}>
+                  <circle cx={-29} cy={0} r={3.5} fill={accent}>
                     {fcvOn && (
                       <animate attributeName="opacity" values="1;0.4;1" dur="1.8s" repeatCount="indefinite" />
                     )}
